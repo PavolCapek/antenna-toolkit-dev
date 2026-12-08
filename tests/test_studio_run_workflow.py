@@ -270,7 +270,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("<svg />", encoding="utf-8")
 
-        plot_args = [studio_module.SCRIPT_PLOT]
+        plot_args = [qt_module.SCRIPT_PLOT]
         self.window.on_proc_step_started(plot_args, "plot.py")
         self.window.on_proc_step_finished(plot_args, 0, None)
         plot_snapshot = self.window._stage_state("plot")["snapshot"]
@@ -281,7 +281,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         )
         self.assertFalse(self.window._stage_is_stale("plot"))
 
-        datasheet_args = [studio_module.SCRIPT_DATASHEET]
+        datasheet_args = [qt_module.SCRIPT_DATASHEET]
         self.window.on_proc_step_started(datasheet_args, "datasheet_pdf.py")
         self.window.on_proc_step_finished(datasheet_args, 0, None)
         datasheet_snapshot = self.window._stage_state("datasheet")["snapshot"]

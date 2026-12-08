@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QTimer
+from PySide6.QtCore import QCoreApplication, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QMessageBox
 
@@ -32,9 +32,144 @@ from studio_support import (
 )
 
 
+DATASHEET_STAGES = ("beam", "extract", "plot", "vswr", "datasheet")
+DATASHEET_DEPENDENCIES = {
+    "extract": ("beam",),
+    "plot": ("beam",),
+    "datasheet": ("extract", "plot", "vswr"),
+}
+SNAPSHOT_CHANGE_REASONS = (
+    ("ffs_items", "Far-field files or port labels changed"),
+    ("touchstone", "Touchstone file changed"),
+    ("technical_data", "Technical data changed"),
+    ("technical_data_sheet", "Technical data worksheet changed"),
+    ("template_pdf", "PDF template changed"),
+    ("radiation_pattern_frequencies_ghz", "Radiation frequencies changed"),
+    ("settings", "Project settings changed"),
+    ("tool_versions", "Generation tools changed"),
+)
+
+
+class _DownloadSignals(QObject):
+    finished = Signal(str, str)
+
+
+class _TechnicalDataDownload(QRunnable):
+    def __init__(self, prepare):
+        super().__init__()
+        self.prepare = prepare
+        self.signals = _DownloadSignals()
+
+    def run(self) -> None:
+        try:
+            workbook = self.prepare()
+        except Exception as exc:
+            self.signals.finished.emit("", str(exc) or "The Google Sheet could not be downloaded.")
+        else:
+            self.signals.finished.emit(workbook, "")
+
+
 class StudioRunMixin:
+    def studio_run_active(self) -> bool:
+        return bool(
+            self._preparing_desk_run
+            or self._current_stage_key
+            or self._pending_stage_keys
+            or self.proc.running_cmd
+            or self.proc.queue
+            or self.proc.is_process_active()
+        )
+
+    def datasheet_build_plan(self, *, force_pdf: bool = False) -> dict[str, str]:
+        """Return the steps to rebuild and the reason for each, in execution order."""
+        if not self.active_project_slug:
+            return {}
+        plan: dict[str, str] = {}
+        for key in DATASHEET_STAGES:
+            state = self._stage_state(key)
+            status = state.get("status")
+            upstream = [stage for stage in DATASHEET_DEPENDENCIES.get(key, ()) if stage in plan]
+            if status in {"failed", "cancelled", "blocked", "running"}:
+                reason = "The previous build did not finish this step"
+            elif not self._stage_output_exists(key):
+                reason = "Required output is missing"
+            elif self._stage_is_stale(key):
+                previous = state.get("snapshot")
+                before = previous if isinstance(previous, dict) else {}
+                after = self._current_stage_snapshot(key)
+                reason = next(
+                    (message for field, message in SNAPSHOT_CHANGE_REASONS if before.get(field) != after.get(field)),
+                    "A prerequisite or its output changed",
+                )
+            elif upstream:
+                reason = "Rebuild after " + self._stage_label_list(upstream)
+            elif key == "datasheet" and force_pdf:
+                reason = "Refresh requested"
+            else:
+                continue
+            plan[key] = reason
+        return plan
+
+    def run_desk_datasheet(self, *, force_pdf: bool = False) -> None:
+        if self.studio_run_active():
+            return
+        self.clear_derived_path_cache()
+        plan = self.datasheet_build_plan(force_pdf=force_pdf)
+        if not plan:
+            self.refresh_derived_paths()
+            return
+        issues = self._run_preflight_issues(list(plan))
+        if issues:
+            self.refresh_derived_paths()
+            self._focus_desk_issue(issues[0].code)
+            return
+        self._desk_run_project = self.active_project_slug
+        self._desk_run_plan = plan
+        self._desk_completed_steps.clear()
+        self._desk_start_error = ""
+        self._desk_log.clear()
+        self.desk_log_button.setChecked(False)
+        self._preparing_desk_run = True
+        self._desk_cancel_preparation = False
+        google_source = self.selected_technical_data() if self.technical_data_is_google_sheet() else ""
+        preparation = "Downloading Technical data from Google Sheets…" if google_source else "Preparing datasheet inputs…"
+        self.run_info.setText(preparation)
+        self.refresh_derived_paths()
+        self._show_run_start_feedback(preparation)
+        if google_source:
+            worker = _TechnicalDataDownload(lambda: self.prepare_google_technical_data(google_source))
+            self._desk_download = worker
+            worker.signals.finished.connect(self._finish_desk_google_download, Qt.QueuedConnection)
+            QThreadPool.globalInstance().start(worker)
+        else:
+            self._start_desk_batch()
+
+    def _finish_desk_google_download(self, workbook: str, error: str) -> None:
+        self._desk_download = None
+        self._start_desk_batch(workbook, error)
+
+    def _start_desk_batch(self, workbook: str | None = None, error: str = "") -> None:
+        try:
+            if self._desk_cancel_preparation or self._closing_app:
+                self.status("Generation cancelled")
+                return
+            self._desk_start_error = error
+            if not error and not self._enqueue_stage_run_sequence(
+                list(self._desk_run_plan), batch=True, prepared_workbook=workbook,
+            ):
+                self._desk_start_error = (
+                    self.statusBar().currentMessage() or "Check the selected inputs and try again."
+                )
+            if self._desk_start_error:
+                self._desk_log.appendPlainText(self._desk_start_error)
+                self.desk_log_button.setChecked(True)
+        finally:
+            self._preparing_desk_run = False
+            self._clear_run_start_feedback_if_idle()
+            self.refresh_derived_paths()
+
     def _technical_data_sheet_name(self) -> str:
-        return "Datasheet" if self.technical_data_is_google_sheet() else ""
+        return self._technical_sheet_override or ("Datasheet" if self.technical_data_is_google_sheet() else "")
 
     def _stage_validation_status(self, stage_key: str) -> tuple[str, list[str]]:
         blockers = self._run_preflight_messages([stage_key])
@@ -170,6 +305,8 @@ class StudioRunMixin:
             self.console.appendHtml(f'<pre style="color:{color}; margin:0">{safe}</pre>')
         else:
             self.console.appendPlainText(text)
+        if channel and self._desk_run_project == self.active_project_slug and self._desk_run_plan:
+            self._desk_log.appendPlainText(text.rstrip())
         self.console.moveCursor(QTextCursor.End)
         if channel:
             self._line_count = getattr(self, "_line_count", 0) + text.count("\n")
@@ -235,6 +372,10 @@ class StudioRunMixin:
                 or (self.compliance_fmin.value() > 0 and self.compliance_fmax.value() > 0)
             ),
         )
+        if "datasheet" in stage_keys and self._technical_sheet_override:
+            sheets = self.local_technical_sheet_names()
+            if sheets and self._technical_sheet_override not in sheets:
+                issues.append(PreflightIssue("invalid_technical_data_sheet", "Select an available Technical data sheet."))
         self._cache_set(cache_key, issues)
         return issues
 
@@ -242,6 +383,9 @@ class StudioRunMixin:
         return [issue.message for issue in self._run_preflight_issues(stage_keys)]
 
     def _run_preflight_passes(self, stage_keys: list[str], title: str) -> bool:
+        if self.studio_run_active():
+            self.status("Wait for the current run to finish")
+            return False
         messages = self._run_preflight_messages(stage_keys)
         if not messages:
             return True
@@ -285,6 +429,11 @@ class StudioRunMixin:
         self.refresh_derived_paths()
 
     def cancel_run(self) -> None:
+        if self._preparing_desk_run and not (self.proc.running_cmd or self.proc.queue):
+            self._desk_cancel_preparation = True
+            self.run_info.setText("Cancelling preparation…")
+            self.refresh_derived_paths()
+            return
         if not (self.proc.running_cmd or self.proc.queue):
             return
         stage_key = self._current_stage_key
@@ -336,9 +485,11 @@ class StudioRunMixin:
             return
         callback()
 
-    def _enqueue_stage_run_sequence(self, stage_keys: list[str]) -> bool:
-        technical_data_workbook = ""
-        if "datasheet" in stage_keys:
+    def _enqueue_stage_run_sequence(
+        self, stage_keys: list[str], *, batch: bool = False, prepared_workbook: str | None = None,
+    ) -> bool:
+        technical_data_workbook = prepared_workbook or ""
+        if "datasheet" in stage_keys and prepared_workbook is None:
             try:
                 technical_data_workbook = self.prepare_technical_data_workbook()
             except GoogleSheetDownloadError as exc:
@@ -346,7 +497,7 @@ class StudioRunMixin:
                 return False
         settings = self.current_preset_settings()
         context = self._build_run_context(settings=settings)
-        self._save_project_if_dirty()
+        commands: list[tuple[str, list[str]]] = []
         for stage_key in stage_keys:
             if stage_key == "beam":
                 args = build_beam_command(
@@ -390,14 +541,20 @@ class StudioRunMixin:
                 )
             else:
                 continue
-            self._enqueue_stage(stage_key, args)
+            commands.append((stage_key, args))
+        self._save_project_if_dirty()
+        if batch:
+            self._enqueue_stage_batch(commands)
+        else:
+            for stage_key, args in commands:
+                self._enqueue_stage(stage_key, args)
         return True
 
     def run_needed_outputs(self) -> None:
         if not self.active_project_slug:
             self.status("Create or select a project first")
             return
-        if self.proc.running_cmd or self.proc.queue or self._current_stage_key or self._pending_stage_keys:
+        if self.studio_run_active():
             self.status("Wait for the current run to finish")
             return
         stage_keys = self._needed_rerun_stage_keys()
@@ -528,9 +685,13 @@ class StudioRunMixin:
             stage_state["snapshot"] = self._current_stage_snapshot(stage_key)
             self.project_run_state["last_success_at"] = finished_at
             self._append_history("succeeded", stage_key)
+            if self._desk_run_project == self.active_project_slug and stage_key in self._desk_run_plan:
+                self._desk_completed_steps.add(stage_key)
         else:
             stage_state["status"] = "failed"
             self._append_history("failed", stage_key, exit_code=int(exit_code))
+            if self._desk_run_project == self.active_project_slug and stage_key in self._desk_run_plan:
+                self.desk_log_button.setChecked(True)
         self.save_active_project()
         self.refresh_derived_paths()
 
@@ -653,7 +814,6 @@ class StudioRunMixin:
         if not self._run_preflight_passes(["datasheet"], "Datasheet Preflight"):
             return
         template_path = self.selected_datasheet_template_path()
-        s2p = self.selected_s2p()
         extract_output = self.deduced_extract_output()
         try:
             technical_data_workbook = self.prepare_technical_data_workbook()

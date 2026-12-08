@@ -458,9 +458,18 @@ class Proc:
         self.proc.readyReadStandardOutput.connect(self._on_out_stdout)
         self.proc.readyReadStandardError.connect(self._on_out_stderr)
         self.proc.finished.connect(self._on_finished)
+        self.proc.errorOccurred.connect(self._on_error)
         self.queue: List[list[str]] = []
         self.running_cmd: List[str] | None = None
         self._progress_buffers = {"stdout": "", "stderr": ""}
+
+    def is_process_active(self) -> bool:
+        return self.proc.state() != QProcess.NotRunning
+
+    def _on_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart and self.running_cmd:
+            self.win.log(f"Could not start the process: {self.proc.errorString()}\n", channel="stderr")
+            self._on_finished(-1, QProcess.ExitStatus.CrashExit)
 
     def enqueue(self, args: List[str]):
         self.queue.append(args)

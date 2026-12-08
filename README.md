@@ -105,37 +105,27 @@ python antenna_toolkit_studio.py
 
 ## Studio Workflow
 
-### 1. Create a project
+### 1. Set up a project
 
-- Create a named project from the Project workspace
-- Each project stores:
-  - one or more `.ffs` files
-  - zero or one Touchstone file
-  - the current processing and chart settings
-  - the selected preset and the project's saved GUI preset library
-- Project metadata is saved in:
-  `Projects\<project>\project.json`
+- Create or select a project from the sidebar. A new project can start from defaults or a shared preset.
+- In **Project setup → Sources**, add CST far-field files, set their port labels, and select the Touchstone file and Technical data workbook or Google Sheet.
+- In **Document**, choose the template, worksheet, and radiation pattern frequencies. Use **Processing** and **Plot style** for detailed settings. **Apply preset** previews changes before copying settings into the project.
+- **Save project** stores the current settings and sources in `Projects\<project>\project.json`.
 
-### 2. Edit the active project
+### 2. Generate the PDF
 
-- Rename the project from the Project workspace
-- Add or remove `.ffs` files on the Inputs tab
-- Select or clear the Touchstone file on the Inputs tab
-- Change presets, smoothing, frequency ranges, y-axis ranges, and chart colors
-- Click `Save project` to persist pending project and preset changes
+- **Generate** lists required steps and explains which outputs can be reused. Select **Generate PDF** to build the datasheet.
+- Open **Run log** to inspect a failure and use **Retry failed step** to resume the build. The last successful PDF remains available during regeneration.
+- **Other run options** contains the full pipeline, standalone stages, and output cleanup.
 
-### 3. Run processing
+### 3. Review the result
 
-- Workbook, extract, datasheet PDF, plot, VSWR, and full-pipeline actions all write into the active project directory
-- Derived output paths are:
-  - `Projects\<project>\<project>.xlsx`
-  - `Projects\<project>\<project>_extracted_data.xlsx`
-  - `Projects\<project>\<project>_datasheet.pdf`
-  - `Projects\<project>\<project>_vswr.svg`
+- Select **Review PDF** from the completed run or **Output files** to inspect the generated PDF using page thumbnails and zoom.
+- **Output files** also opens the project folder, workbooks, charts, and radiation pattern exports.
 
 ### 4. Delete a project
 
-- Deleting a project removes its full `Projects\<project>\` directory, including generated results
+- **Project actions → Delete project** removes its full `Projects\<project>\` directory, including generated results.
 
 ## Path Behavior
 

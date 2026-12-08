@@ -7,8 +7,10 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
 
-from PySide6.QtCore import Qt, QTimer, QByteArray, Signal, QSize
+from PySide6.QtCore import Qt, QTimer, QByteArray, Signal, QSize, QSignalBlocker
 from PySide6.QtGui import QColor, QPalette, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFileDialog, QVBoxLayout, QHBoxLayout,
@@ -18,7 +20,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QLineEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QProgressBar,
     QFormLayout, QFrame, QSizePolicy, QStyleFactory, QMessageBox, QInputDialog,
-    QDialog, QDialogButtonBox, QScrollArea, QGridLayout, QTabWidget, QMenu, QToolButton
+    QDialog, QDialogButtonBox, QScrollArea, QGridLayout, QTabBar, QTabWidget, QMenu, QToolButton
 )
 
 from studio_support import (
@@ -26,8 +28,8 @@ from studio_support import (
     suggest_preset_name, normalize_preset_payload, PresetFileStore, preset_storage_dir, legacy_preset_storage_dirs,
     DEFAULT_GRID_COLOR, DEFAULT_LINE_COLORS, DEFAULT_COLOR_OPTIONS, DEFAULT_BEAMWIDTH_DB_COLORS, Persist, Proc, resolve_state_file, app_state_dir, is_url,
     open_in_file_manager, resolve_workspace_path,
-    SCRIPT_BEAM, SCRIPT_DATASHEET, SCRIPT_EXTRACT, SCRIPT_PLOT, SCRIPT_VSWR,
-    display_workspace_path, deduce_project_name, normalized_project_stem,
+    SCRIPT_VSWR,
+    display_workspace_path, deduce_project_name, normalized_project_stem, which_python,
 )
 from project_store import (
     CURRENT_PROJECT_SCHEMA_VERSION, ProjectRecord, ProjectStore, resolve_project_path,
@@ -50,6 +52,9 @@ from pipeline.stages import (
     stage_tool_versions,
 )
 from pipeline.versions import DATASHEET_RENDER_VERSION, PLOT_ASSET_STYLE_VERSION, VSWR_ASSET_STYLE_VERSION
+from pipeline.commands import build_vswr_command
+from studio_desk import GenerationDeskMixin, detail, heading, panel as desk_panel, set_row, table
+from studio_preview import PlotStylePreview
 from studio_run import StudioRunMixin
 from studio_runtime import (
     FULL_PIPELINE_STAGE_KEYS,
@@ -98,9 +103,6 @@ THEME_STYLES = {
         "palette_highlight": "#d37436",
         "palette_highlight_text": "#ffffff",
         "window_bg": "#edf2f7",
-        "title_band_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #142033, stop:0.55 #25516c, stop:1 #2f7a73)",
-        "title_subtle": "rgba(237,244,249,0.86)",
-        "shell_bg": "#f7f9fb",
         "shell_border": "#d5dde6",
         "card_bg": "#ffffff",
         "card_border": "#d5dde6",
@@ -146,22 +148,19 @@ THEME_STYLES = {
         "palette_button_text": "#f3f6f9",
         "palette_highlight": "#f19a5b",
         "palette_highlight_text": "#10161d",
-        "window_bg": "#0f1720",
-        "title_band_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #0c1722, stop:0.55 #17344a, stop:1 #1f5a53)",
-        "title_subtle": "rgba(226,234,240,0.84)",
-        "shell_bg": "#16212c",
+        "window_bg": "#141b23",
         "shell_border": "#283848",
-        "card_bg": "#1c2935",
-        "card_border": "#30414f",
+        "card_bg": "#1d2731",
+        "card_border": "#394754",
         "title_color": "#f3f6f9",
         "text_color": "#d9e3ea",
-        "input_bg": "#121b24",
-        "input_border": "#334653",
+        "input_bg": "#141d26",
+        "input_border": "#485a6a",
         "button_bg": "#202c37",
         "button_hover": "#2a3844",
         "list_selected": "#29414c",
-        "primary_bg": "#f19a5b",
-        "primary_hover": "#de8442",
+        "primary_bg": "#ff9b46",
+        "primary_hover": "#ffb06a",
         "progress_bg": "rgba(255,255,255,0.08)",
         "ghost_bg": "#1f2b35",
         "ghost_hover": "#293743",
@@ -196,9 +195,6 @@ THEME_STYLES = {
         "palette_highlight": "#75aeda",
         "palette_highlight_text": "#141920",
         "window_bg": "#171a20",
-        "title_band_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #14171d, stop:0.55 #283340, stop:1 #3b4654)",
-        "title_subtle": "rgba(228,232,237,0.82)",
-        "shell_bg": "#1d2128",
         "shell_border": "#313845",
         "card_bg": "#222831",
         "card_border": "#3a4351",
@@ -245,9 +241,6 @@ THEME_STYLES = {
         "palette_highlight": "#4b8270",
         "palette_highlight_text": "#ffffff",
         "window_bg": "#e8f0eb",
-        "title_band_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #17312f, stop:0.55 #2f5b55, stop:1 #5b7a5f)",
-        "title_subtle": "rgba(236,245,240,0.86)",
-        "shell_bg": "#f5faf6",
         "shell_border": "#cbdace",
         "card_bg": "#fcfffd",
         "card_border": "#d2ddd4",
@@ -294,9 +287,6 @@ THEME_STYLES = {
         "palette_highlight": "#a6612f",
         "palette_highlight_text": "#fff8f0",
         "window_bg": "#f3eadc",
-        "title_band_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #332219, stop:0.55 #6c4931, stop:1 #8b6a48)",
-        "title_subtle": "rgba(247,240,230,0.88)",
-        "shell_bg": "#fbf4e9",
         "shell_border": "#d8c6ae",
         "card_bg": "#fffaf1",
         "card_border": "#dccab3",
@@ -506,7 +496,9 @@ class Card(QFrame):
         outer.setSpacing(8)
         ttl = QLabel(title)
         ttl.setObjectName("cardTitle")
-        outer.addWidget(ttl)
+        self.header = QHBoxLayout()
+        self.header.addWidget(ttl, 1)
+        outer.addLayout(self.header)
         self.body = QVBoxLayout()
         self.body.setSpacing(8)
         outer.addLayout(self.body, 1)
@@ -666,6 +658,13 @@ class ResponsiveInputsPanel(QWidget):
 
     def _should_stack(self) -> bool:
         width = max(0, self.width())
+        ancestor = self.parentWidget()
+        while ancestor is not None:
+            if isinstance(ancestor, QScrollArea):
+                margins = ancestor.widget().layout().contentsMargins()
+                width = min(width, ancestor.viewport().width() - margins.left() - margins.right())
+                break
+            ancestor = ancestor.parentWidget()
         gap = max(0, self.grid.horizontalSpacing())
         return width < self.main_min_width + self.side_width + gap
 
@@ -766,10 +765,13 @@ class DropList(QListWidget):
 
 
 class ProjectDialog(QDialog):
-    def __init__(self, parent: QWidget, name: str = "", title: str = "Project", note_text: str = ""):
+    def __init__(
+        self, parent: QWidget, name: str = "", title: str = "Project", note_text: str = "",
+        starting_presets: list[str] | None = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(440, 180)
+        self.resize(560, 260)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
@@ -778,24 +780,43 @@ class ProjectDialog(QDialog):
         form = QFormLayout()
         self.name_field = QLineEdit(name)
         self.name_field.setPlaceholderText("Project name")
-        form.addRow("Name", self.name_field)
+        form.addRow("Project name", self.name_field)
+        folder = QLineEdit(readOnly=True)
+        def update_folder(value: str) -> None:
+            folder.setText(f"Projects / {sanitize_project_slug(value)}" if value.strip() else "")
+
+        self.name_field.textChanged.connect(update_folder)
+        update_folder(name)
+        form.addRow("Output folder", folder)
+        self.preset_field = QComboBox()
+        if starting_presets is not None:
+            self.preset_field.addItem("Project defaults", "")
+            for preset in starting_presets:
+                self.preset_field.addItem(preset, preset)
+            form.addRow("Starting settings", self.preset_field)
         layout.addLayout(form)
 
         note = QLabel(
             note_text
-            or "Projects are created by name. Add far-field and Touchstone inputs on the Inputs tab, then click Save project to persist them."
+            or "Add far-field and Touchstone inputs under Sources, then save the project."
         )
         note.setWordWrap(True)
         note.setObjectName("helper")
         layout.addWidget(note)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        accept = buttons.button(QDialogButtonBox.Ok)
+        accept.setText("Create project" if starting_presets is not None else "Save name")
+        accept.setObjectName("primaryButton")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
     def project_name(self) -> str:
         return self.name_field.text().strip()
+
+    def preset_name(self) -> str:
+        return str(self.preset_field.currentData() or "")
 
 
 class NoWheelSpinBox(QSpinBox):
@@ -1082,11 +1103,11 @@ class HelpWindow(QWidget):
 
         workspace_card = Card("Workspace guide", "Flow")
         workspace_note = QLabel(
-            "1. Create a project by name.\n"
-            "2. Add or edit project inputs on the Inputs tab.\n"
-            "3. Preview and apply a shared preset if needed, then adjust the project settings.\n"
-            "4. Click Save project to keep the current inputs and settings.\n"
-            "5. Run the pipeline from the Run tab."
+            "1. Create or select a project.\n"
+            "2. Add the far-field, Touchstone, and Technical data sources under Project setup.\n"
+            "3. Choose a PDF template and radiation frequencies under Document.\n"
+            "4. Open Generate to see which steps are needed and select Generate PDF.\n"
+            "5. Review the finished PDF or open related files from Output files."
         )
         workspace_note.setWordWrap(True)
         workspace_note.setObjectName("helper")
@@ -1095,10 +1116,9 @@ class HelpWindow(QWidget):
 
         run_card = Card("When to run", "Flow")
         run_note = QLabel(
-            "Run Full Pipeline when the inputs changed and you want the full deliverable.\n"
-            "Use Workbook Only after changing far-field files or smoothing.\n"
-            "Use Plots Only after changing chart ranges or colors.\n"
-            "Use VSWR Only after changing the Touchstone file or VSWR settings."
+            "Generate PDF runs the necessary steps and reuses current outputs.\n"
+            "Run Full Pipeline or run an individual stage from Other run options.\n"
+            "Open Run log to investigate a failure, then retry from Generate."
         )
         run_note.setWordWrap(True)
         run_note.setObjectName("helper")
@@ -1129,7 +1149,7 @@ class HelpWindow(QWidget):
         super().closeEvent(event)
 
 
-class ModernMainWindow(StudioRunMixin, QMainWindow):
+class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
@@ -1151,6 +1171,12 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self._refresh_timer.setInterval(75)
         self._refresh_timer.timeout.connect(self.refresh_derived_paths)
         self._run_cancelled = False
+        self._preparing_desk_run = False
+        self._desk_cancel_preparation = False
+        self._desk_download = None
+        self._technical_sheet_override = ""
+        self._technical_sheet_source: tuple[Path, int, int] | None = None
+        self._technical_sheet_names: list[str] = []
         self._current_stage_key = ""
         self._pending_stage_keys: list[str] = []
         self._live_run_total_stages = 0
@@ -1172,7 +1198,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.project_run_state: dict[str, object] = {}
         self._compact_layout = False
         self._scroll_page_layouts: list[QVBoxLayout] = []
-        self.theme = str(self.store.get("theme", "light")).lower()
+        self.theme = str(self.store.get("theme", "dark")).lower() if self.store.get("generation_desk_theme") else "dark"
         if self.theme not in THEME_LABELS:
             self.theme = "light"
         self._build_ui()
@@ -1182,39 +1208,16 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self._restore_geometry()
         self._update_layout_mode(force=True)
         self.store.set("theme", self.theme)
+        self.store.set("generation_desk_theme", True)
 
     def _build_ui(self):
         root = QWidget()
         root_lay = QVBoxLayout(root)
         self.root_lay = root_lay
-        root_lay.setContentsMargins(18, 18, 18, 18)
-        root_lay.setSpacing(16)
+        root_lay.setContentsMargins(0, 0, 0, 0)
+        root_lay.setSpacing(0)
+        self.setMinimumSize(820, 560)
 
-        title_band = QFrame()
-        title_band.setObjectName("titleBand")
-        title_lay = QHBoxLayout(title_band)
-        self.title_lay = title_lay
-        title_lay.setContentsMargins(22, 20, 22, 20)
-        title_lay.setSpacing(16)
-
-        brand_lay = QVBoxLayout()
-        self.brand_lay = brand_lay
-        brand_lay.setContentsMargins(0, 0, 0, 0)
-        brand_lay.setSpacing(6)
-        self.hero_title = QLabel("Antenna Toolkit Studio")
-        self.hero_title.setObjectName("brandTitle")
-        brand_subtitle = QLabel("Projects now keep inputs, presets, settings, and generated results together in one workspace.")
-        brand_subtitle.setObjectName("brandSubtitle")
-        brand_subtitle.setWordWrap(True)
-        self.brand_subtitle = brand_subtitle
-        brand_lay.addWidget(self.hero_title)
-        brand_lay.addWidget(brand_subtitle)
-        title_lay.addLayout(brand_lay, 1)
-
-        title_tools = QHBoxLayout()
-        self.title_tools = title_tools
-        title_tools.setContentsMargins(0, 0, 0, 0)
-        title_tools.setSpacing(10)
         self.console_toggle = QPushButton()
         self.console_toggle.setObjectName("ghostButton")
         self.console_toggle.setCheckable(True)
@@ -1231,25 +1234,15 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.console_toggle.setToolTip("Show or hide the separate output console window.")
         self.help_button.setToolTip("Show or hide the separate help window.")
         self.theme_selector.setToolTip("Choose a studio theme.")
-        title_tools.addWidget(self.console_toggle)
-        title_tools.addWidget(self.help_button)
-        title_tools.addWidget(self.theme_selector)
-        title_lay.addLayout(title_tools)
-        root_lay.addWidget(title_band)
-
-        command_panel = ResponsiveCardPanel(max_columns=2, min_card_width=480)
-        self.command_panel = command_panel
-
-        quick_actions = Card("Pipeline", "Run")
+        quick_actions = Card("Other run options")
         self.quick_actions_card = quick_actions
         quick_actions.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        run_help = QLabel("Use Full Pipeline for the usual workflow. Clear generated files without removing the project, or rerun individual stages from each stage row or the Project workspace menu.")
+        run_help = QLabel("Use these controls for a full rebuild, individual stages, or output cleanup.")
         run_help.setObjectName("helper")
         run_help.setWordWrap(True)
         self.run_help_label = run_help
         quick_actions.body.addWidget(run_help)
         self.btn_full = QPushButton("Run Full Pipeline")
-        self.btn_full.setObjectName("primaryButton")
         self.btn_full.clicked.connect(self.run_full)
         self.btn_run_needed = QPushButton("Run Needed Only")
         self.btn_run_needed.setObjectName("ghostButton")
@@ -1274,19 +1267,10 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.run_info = QLabel("Idle")
         self.run_info.setObjectName("runInfo")
         self.run_info.setWordWrap(True)
-        self.run_summary = QLabel("No run summary yet.")
-        self.run_summary.setObjectName("helper")
-        self.run_summary.setWordWrap(True)
-        self.pipeline_details_toggle = QPushButton("Show Details")
+        self.pipeline_details_toggle = QPushButton("Show individual stages")
         self.pipeline_details_toggle.setObjectName("ghostButton")
         self.pipeline_details_toggle.setCheckable(True)
         self.pipeline_details_toggle.clicked.connect(self._on_pipeline_details_toggled)
-        self.project_stats_label = QLabel("No project stats yet.")
-        self.project_stats_label.setObjectName("helper")
-        self.project_stats_label.setWordWrap(True)
-        self.artifact_summary_label = QLabel("Artifacts will appear here after the first run.")
-        self.artifact_summary_label.setObjectName("helper")
-        self.artifact_summary_label.setWordWrap(True)
         self.busy = QProgressBar()
         self.busy.setVisible(False)
         self.busy.setRange(0, 0)
@@ -1373,38 +1357,20 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             self.stage_delete_actions[stage_key] = delete_action
         self.pipeline_details_layout.addWidget(self.stage_rows)
         quick_actions.body.addWidget(self.pipeline_details)
-        progress_row = QHBoxLayout()
-        progress_row.setContentsMargins(0, 0, 0, 0)
-        progress_row.setSpacing(10)
-        progress_row.addWidget(self.busy, 1)
-        self.btn_cancel.setVisible(False)
-        progress_row.addWidget(self.btn_cancel, 0, Qt.AlignRight)
-        quick_actions.body.addLayout(progress_row)
-        project_card = Card("Project workspace", "Command center")
-        self.project_card = project_card
-        project_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        project_help = QLabel("Create or select a project first. Each project keeps its own inputs, settings, and outputs.")
-        project_help.setWordWrap(True)
-        project_help.setObjectName("helper")
-        self.project_help_label = project_help
-        project_card.body.addWidget(project_help)
-        project_row = QVBoxLayout()
-        project_row.setContentsMargins(0, 0, 0, 0)
-        project_row.setSpacing(8)
+        self.btn_cancel.hide()
         self.project_combo = QComboBox()
         self.project_combo.currentIndexChanged.connect(self.on_project_selected)
         self.project_combo.setToolTip("Select the active project.")
-        self.project_new_button = QPushButton("New project")
-        self.project_new_button.clicked.connect(self.create_project)
         self.project_save_button = QPushButton("Save project")
         self.project_save_button.clicked.connect(self.save_project_changes)
-        self.project_new_button.setToolTip("Create a new project by name. Add inputs on the Inputs tab, then save the project.")
         self.project_save_button.setToolTip("Save the inputs and settings used by this project.")
         self.project_more_button = QToolButton()
-        self.project_more_button.setText("More")
+        self.project_more_button.setText("Project actions")
         self.project_more_button.setPopupMode(QToolButton.InstantPopup)
         self.project_more_button.setToolTip("More project actions.")
         self.project_more_menu = QMenu(self.project_more_button)
+        self.project_more_menu.addAction("New project…", self.create_project)
+        self.project_more_menu.addSeparator()
         self.project_rename_action = self.project_more_menu.addAction("Rename project", self.edit_project)
         self.project_duplicate_action = self.project_more_menu.addAction("Duplicate project", self.duplicate_project)
         self.project_delete_action = self.project_more_menu.addAction("Delete project", self.delete_project)
@@ -1412,7 +1378,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.project_run_menu = self.project_more_menu.addMenu("Run stage")
         self.project_run_beam_action = self.project_run_menu.addAction("Workbook only", self.run_beam)
         self.project_run_extract_action = self.project_run_menu.addAction("Extract data", self.run_extract)
-        self.project_run_datasheet_action = self.project_run_menu.addAction("Generate datasheet PDF", self.run_datasheet)
+        self.project_run_datasheet_action = self.project_run_menu.addAction("Datasheet only", self.run_datasheet)
         self.project_run_plot_action = self.project_run_menu.addAction("Plots only", self.run_plot)
         self.project_run_vswr_action = self.project_run_menu.addAction("VSWR only", self.run_vswr)
         self.project_more_menu.addSeparator()
@@ -1425,46 +1391,10 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.project_delete_outputs_action = self.project_more_menu.addAction("Clear generated files", self.delete_all_outputs)
         self.project_open_folder_action = self.project_more_menu.addAction("Open project folder", lambda: open_in_file_manager(self.project_results_dir()))
         self.project_more_button.setMenu(self.project_more_menu)
-        project_row.addWidget(self.project_combo)
-        project_actions = ResponsiveButtonPanel(max_columns=3, min_button_width=130)
-        self.project_actions = project_actions
-        project_actions.set_buttons([
-            self.project_new_button,
-            self.project_save_button,
-            self.project_more_button,
-        ])
-        project_row.addWidget(project_actions)
-        project_card.body.addLayout(project_row)
-        self.project_name = QLabel("No project selected")
-        self.project_name.setObjectName("projectName")
-        project_card.body.addWidget(self.project_name)
-        self.project_meta = QLabel("Create a project to keep inputs, presets, and generated results together.")
-        self.project_meta.setObjectName("projectMeta")
-        self.project_meta.setWordWrap(True)
-        project_card.body.addWidget(self.project_meta)
-        self.project_health = QLabel("No validation issues to report.")
-        self.project_health.setObjectName("helper")
-        self.project_health.setWordWrap(True)
-        project_card.body.addWidget(self.project_health)
+        self.project_name = detail("No project selected")
         self.project_save_state_indicator = HoverDiffIndicator("No project selected")
         self.project_save_state_indicator.setObjectName("saveStateIndicator")
-        project_card.body.addWidget(self.project_save_state_indicator, 0, Qt.AlignLeft)
 
-        command_left = QWidget()
-        self.command_left = command_left
-        command_left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        command_left_layout = QVBoxLayout(command_left)
-        command_left_layout.setContentsMargins(0, 0, 0, 0)
-        command_left_layout.setSpacing(0)
-        command_left_layout.addWidget(project_card)
-
-        workspace_shell = QFrame()
-        workspace_shell.setObjectName("workspaceShell")
-        workspace_shell.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        shell_lay = QVBoxLayout(workspace_shell)
-        self.shell_lay = shell_lay
-        shell_lay.setContentsMargins(20, 20, 20, 20)
-        shell_lay.setSpacing(14)
         readiness_card = Card("Run readiness", "Status")
         self.readiness_card = readiness_card
         readiness_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -1517,18 +1447,26 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.workflow_tabs.setDocumentMode(True)
         self.workflow_tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.workflow_tabs.currentChanged.connect(self.on_tab_changed)
-        shell_lay.addWidget(self.workflow_tabs, 1)
-        command_panel.set_cards([command_left, workspace_shell])
-        root_lay.addWidget(command_panel, 1)
-
         run_scroll, _run_page, run_lay = self._make_scroll_page()
         inputs_scroll, _inputs_page, inputs_lay = self._make_scroll_page()
         processing_scroll, _processing_page, processing_lay = self._make_scroll_page()
         style_scroll, _style_page, style_lay = self._make_scroll_page()
         document_scroll, _document_page, document_lay = self._make_scroll_page()
-        run_lay.addWidget(readiness_card)
+        output_scroll, _output_page, output_lay = self._make_scroll_page()
+        self.build_desk_generate(run_lay)
+        self.desk_options_button = QPushButton("Other run options")
+        self.desk_options_button.setCheckable(True)
+        self.desk_options_button.toggled.connect(quick_actions.setVisible)
+        self.desk_options_button.toggled.connect(readiness_card.setVisible)
+        run_lay.addWidget(self.desk_options_button, 0, Qt.AlignLeft)
         run_lay.addWidget(quick_actions)
+        run_lay.addWidget(readiness_card)
+        quick_actions.hide()
+        readiness_card.hide()
+        self._set_pipeline_details_visible(False)
         run_lay.addStretch(1)
+        self.build_desk_outputs(output_lay)
+        output_lay.addStretch(1)
 
         preset_card = Card("Shared presets", "Presets")
         self.preset_card = preset_card
@@ -1569,25 +1507,12 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.preset_actions = preset_actions
         preset_actions.set_buttons([self.preset_new_button, self.preset_more_button])
         preset_card.body.addWidget(preset_actions)
-        command_left_layout.addSpacing(14)
-        command_left_layout.addWidget(preset_card)
-        command_left_layout.addStretch(1)
-        self.validation_label = QLabel("No validation issues.")
-        self.validation_label.setObjectName("helper")
-        self.validation_label.setWordWrap(True)
-        self.last_run_label = QLabel("Last successful run: never")
-        self.last_run_label.setObjectName("helper")
-        self.last_run_label.setWordWrap(True)
-        self.run_state_label = QLabel("No stage history yet.")
-        self.run_state_label.setObjectName("helper")
-        self.run_state_label.setWordWrap(True)
-        ffs_card = Card("Far-field files", "Primary input")
+        ffs_card = Card("Source files")
         self.ffs_card = ffs_card
         ffs_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        helper = QLabel("Drop .ffs files here or add them manually. The changes stay local to the active project until you click Save project.")
+        helper = QLabel("Drop CST far-field files here, or add them with the file picker.")
         helper.setWordWrap(True)
         helper.setObjectName("helper")
-        self.ffs_help_label = helper
         ffs_card.body.addWidget(helper)
         self.ffs_list = DropList(self._add_ffs_files)
         self.ffs_list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -1595,8 +1520,11 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.ffs_list.setToolTip("Add one or more CST far-field export files (.ffs). Their names drive project-name deduction.")
         self.ffs_list.itemChanged.connect(self.on_ffs_item_changed)
         self.ffs_list.itemSelectionChanged.connect(self._update_ffs_action_state)
-        ffs_card.body.addWidget(self.ffs_list, 1)
-        ffs_label_row = QHBoxLayout()
+        ffs_card.body.addWidget(self.ffs_list)
+        self.ffs_list.hide()
+        ffs_card.body.addWidget(self.build_desk_sources(self._add_ffs_files), 1)
+        self.ffs_port_editor = QWidget()
+        ffs_label_row = QHBoxLayout(self.ffs_port_editor)
         ffs_label_row.setContentsMargins(0, 0, 0, 0)
         self.ffs_port_label_field = QLineEdit()
         self.ffs_port_label_field.setPlaceholderText("blank, H, V, Port 1, +45...")
@@ -1605,27 +1533,21 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.ffs_port_label_field.textEdited.connect(self.update_selected_ffs_port_label)
         ffs_label_row.addWidget(QLabel("Selected port label"))
         ffs_label_row.addWidget(self.ffs_port_label_field, 1)
-        ffs_card.body.addLayout(ffs_label_row)
-        self.add_ffs_button = QPushButton("Add .ffs"); self.add_ffs_button.clicked.connect(self.add_ffs)
-        self.remove_ffs_button = QPushButton("Remove selected"); self.remove_ffs_button.clicked.connect(self.remove_ffs)
-        self.clear_ffs_button = QPushButton("Clear list"); self.clear_ffs_button.clicked.connect(self.clear_ffs)
-        self.ffs_up_button = QPushButton("Move up"); self.ffs_up_button.clicked.connect(self.move_ffs_up)
-        self.ffs_down_button = QPushButton("Move down"); self.ffs_down_button.clicked.connect(self.move_ffs_down)
+        ffs_card.body.addWidget(self.ffs_port_editor)
+        self.ffs_port_editor.hide()
+        self.add_ffs_button = QPushButton("Add far-field files…"); self.add_ffs_button.clicked.connect(self.add_ffs)
         self.add_ffs_button.setToolTip("Browse for CST far-field export files to include in this project.")
-        self.remove_ffs_button.setToolTip("Remove the highlighted far-field files from the current project.")
-        self.clear_ffs_button.setToolTip("Clear the full far-field file list.")
-        self.ffs_up_button.setToolTip("Move the selected far-field files up in the processing order.")
-        self.ffs_down_button.setToolTip("Move the selected far-field files down in the processing order.")
-        ffs_actions = ResponsiveButtonPanel(max_columns=3, min_button_width=135)
-        self.ffs_actions = ffs_actions
-        ffs_actions.set_buttons([
-            self.add_ffs_button,
-            self.remove_ffs_button,
-            self.clear_ffs_button,
-            self.ffs_up_button,
-            self.ffs_down_button,
-        ])
-        ffs_card.body.addWidget(ffs_actions)
+        ffs_card.header.addWidget(self.add_ffs_button)
+        self.ffs_actions = QToolButton()
+        self.ffs_actions.setText("Far-field actions")
+        self.ffs_actions.setPopupMode(QToolButton.InstantPopup)
+        ffs_menu = QMenu(self.ffs_actions)
+        self.remove_ffs_action = ffs_menu.addAction("Remove selected", self.remove_ffs)
+        self.ffs_up_action = ffs_menu.addAction("Move selected up", self.move_ffs_up)
+        self.ffs_down_action = ffs_menu.addAction("Move selected down", self.move_ffs_down)
+        ffs_menu.addSeparator()
+        self.clear_ffs_action = ffs_menu.addAction("Clear far-field files", self.clear_ffs)
+        self.ffs_actions.setMenu(ffs_menu)
 
         radiation_card = Card("Radiation pattern frequencies", "Datasheet")
         self.radiation_frequency_card = radiation_card
@@ -1635,7 +1557,8 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         radiation_help.setObjectName("helper")
         radiation_card.body.addWidget(radiation_help)
         self.radiation_frequency_list = QListWidget()
-        self.radiation_frequency_list.setMinimumHeight(320)
+        self.radiation_frequency_list.setMinimumHeight(165)
+        self.radiation_frequency_list.setMaximumHeight(268)
         self.radiation_frequency_list.setToolTip("Checked frequencies are placed into the datasheet radiation pattern section for this project.")
         self.radiation_frequency_list.itemChanged.connect(self.on_radiation_frequency_item_changed)
         radiation_card.body.addWidget(self.radiation_frequency_list, 1)
@@ -1643,66 +1566,99 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.radiation_frequency_state_label.setObjectName("helper")
         self.radiation_frequency_state_label.setWordWrap(True)
         radiation_card.body.addWidget(self.radiation_frequency_state_label)
-        self.radiation_defaults_button = QPushButton("Defaults"); self.radiation_defaults_button.clicked.connect(self.select_default_radiation_frequencies)
+        self.radiation_defaults_button = QPushButton("Project defaults"); self.radiation_defaults_button.clicked.connect(self.select_default_radiation_frequencies)
         self.radiation_select_all_button = QPushButton("Select all"); self.radiation_select_all_button.clicked.connect(self.select_all_radiation_frequencies)
-        self.radiation_clear_button = QPushButton("Clear"); self.radiation_clear_button.clicked.connect(self.clear_radiation_frequencies)
+        self.radiation_clear_button = QPushButton("Clear selection"); self.radiation_clear_button.clicked.connect(self.clear_radiation_frequencies)
         radiation_actions = ResponsiveButtonPanel(max_columns=3, min_button_width=110)
         self.radiation_actions = radiation_actions
         radiation_actions.set_buttons([self.radiation_defaults_button, self.radiation_select_all_button, self.radiation_clear_button])
         radiation_card.body.addWidget(radiation_actions)
 
-        s2p_card = Card("Touchstone file", "VSWR")
-        s2p_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.s2p_field = QLineEdit("")
         self.s2p_field.setReadOnly(True)
         self.s2p_field.setToolTip("Detected or manually selected Touchstone file used for the VSWR plot (.s1p or .s2p).")
-        s2p_card.body.addWidget(self.s2p_field)
-        self.select_s2p_button = QPushButton("Select Touchstone"); self.select_s2p_button.clicked.connect(self.browse_s2p)
-        self.clear_s2p_button = QPushButton("Clear"); self.clear_s2p_button.clicked.connect(self.clear_s2p)
-        self.open_s2p_button = QPushButton("Open"); self.open_s2p_button.clicked.connect(lambda: open_in_file_manager(resolve_workspace_path(self.s2p_field.text())))
-        self.select_s2p_button.setToolTip("Choose a Touchstone file manually if the automatic project match is not the one you want.")
-        self.clear_s2p_button.setToolTip("Clear the current Touchstone selection and let deduction run again.")
-        self.open_s2p_button.setToolTip("Open the selected Touchstone file in File Explorer.")
-        s2p_actions = ResponsiveButtonPanel(max_columns=3, min_button_width=145)
-        self.s2p_actions = s2p_actions
-        s2p_actions.set_buttons([self.select_s2p_button, self.clear_s2p_button, self.open_s2p_button])
-        s2p_card.body.addWidget(s2p_actions)
+        ffs_card.body.addWidget(self.s2p_field)
+        self.s2p_field.hide()
+        self.select_s2p_button = QPushButton("Change Touchstone…"); self.select_s2p_button.clicked.connect(self.browse_s2p)
+        self.select_s2p_button.setToolTip("Choose the Touchstone file to use for VSWR.")
+        self.s2p_actions = QToolButton()
+        self.s2p_actions.setText("Touchstone actions")
+        self.s2p_actions.setPopupMode(QToolButton.InstantPopup)
+        s2p_menu = QMenu(self.s2p_actions)
+        self.clear_s2p_action = s2p_menu.addAction("Clear Touchstone", self.clear_s2p)
+        self.open_s2p_action = s2p_menu.addAction(
+            "Open Touchstone", lambda: open_in_file_manager(resolve_workspace_path(self.s2p_field.text())),
+        )
+        self.s2p_actions.setMenu(s2p_menu)
+        source_actions = QHBoxLayout()
+        source_actions.addWidget(self.ffs_actions)
+        source_actions.addStretch(1)
+        source_actions.addWidget(self.select_s2p_button)
+        source_actions.addWidget(self.s2p_actions)
+        ffs_card.body.addLayout(source_actions)
 
-        technical_data_card = Card("Technical Data source", "Datasheet")
+        technical_data_card = Card("Technical data")
         technical_data_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        self.technical_data_mode = QTabBar()
+        self.technical_data_mode.addTab("Excel workbook")
+        self.technical_data_mode.addTab("Google Sheet")
+        self.technical_data_mode.setExpanding(False)
+        technical_data_card.body.addWidget(self.technical_data_mode)
         self.technical_data_field = QLineEdit("")
         self.technical_data_field.setReadOnly(True)
         self.technical_data_field.setToolTip("Technical Data workbook used to populate datasheet placeholders and the Technical Data table.")
+        self.desk_technical_issue = detail()
+        self.desk_technical_issue.setObjectName("deskWarning")
+        technical_data_card.body.addWidget(self.desk_technical_issue)
+        self.desk_technical_mode_note = detail()
+        technical_data_card.body.addWidget(self.desk_technical_mode_note)
         technical_data_card.body.addWidget(self.technical_data_field)
-        self.select_technical_data_button = QPushButton("Select Technical Data"); self.select_technical_data_button.clicked.connect(self.browse_technical_data)
+        self.select_technical_data_button = QPushButton("Choose workbook…"); self.select_technical_data_button.clicked.connect(self.browse_technical_data)
+        self.select_technical_data_button.setObjectName("primaryButton")
         self.google_sheet_technical_data_button = QPushButton("Use Google Sheet"); self.google_sheet_technical_data_button.clicked.connect(self.use_google_sheet_technical_data)
         self.google_credentials_button = QPushButton("Google Sign In"); self.google_credentials_button.clicked.connect(self.configure_google_sheet_credentials)
-        self.open_technical_data_button = QPushButton("Open"); self.open_technical_data_button.clicked.connect(self.open_technical_data_source)
+        self.open_technical_data_button = QPushButton("Open source"); self.open_technical_data_button.clicked.connect(self.open_technical_data_source)
         self.select_technical_data_button.setToolTip("Choose the Excel workbook containing Antenna Name, Product ID, and Technical Data rows.")
         self.google_sheet_technical_data_button.setToolTip("Use a private Google Sheet as the Technical Data source. It will be downloaded as XLSX on each datasheet run.")
         self.google_credentials_button.setToolTip("Select OAuth client credentials and sign in to Google for private Sheet downloads.")
         self.open_technical_data_button.setToolTip("Open the selected Technical Data workbook or Google Sheet.")
-        technical_data_actions = ResponsiveButtonPanel(max_columns=4, min_button_width=145)
-        self.technical_data_actions = technical_data_actions
-        technical_data_actions.set_buttons([
+        technical_data_actions = QHBoxLayout()
+        for button in (
             self.select_technical_data_button,
             self.google_sheet_technical_data_button,
             self.google_credentials_button,
             self.open_technical_data_button,
-        ])
-        technical_data_card.body.addWidget(technical_data_actions)
+        ):
+            technical_data_actions.addWidget(button)
+        technical_data_actions.addStretch(1)
+        technical_data_card.body.addLayout(technical_data_actions)
+        self.technical_data_mode.currentChanged.connect(self._sync_technical_data_mode)
+        self._sync_technical_data_mode()
         inputs_left = QWidget()
         inputs_left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         inputs_left_layout = QVBoxLayout(inputs_left)
         inputs_left_layout.setContentsMargins(0, 0, 0, 0)
         inputs_left_layout.setSpacing(12)
-        inputs_left_layout.addWidget(s2p_card)
-        inputs_left_layout.addWidget(technical_data_card)
         inputs_left_layout.addWidget(ffs_card)
+        inputs_left_layout.addWidget(technical_data_card)
         inputs_panel = ResponsiveInputsPanel(main_min_width=520, side_width=400)
         self.inputs_panel = inputs_panel
         inputs_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        inputs_panel.set_cards(inputs_left, radiation_card)
+        source_aside, aside_layout = desk_panel("Datasheet readiness")
+        self.desk_source_checks = [detail() for _ in range(4)]
+        for label in self.desk_source_checks:
+            aside_layout.addWidget(label)
+        self.desk_active_preset = detail()
+        aside_layout.addWidget(heading("Shared preset"))
+        aside_layout.addWidget(self.desk_active_preset)
+        manage_presets = QPushButton("Manage presets")
+        manage_presets.setCheckable(True)
+        manage_presets.toggled.connect(preset_card.setVisible)
+        aside_layout.addWidget(manage_presets)
+        aside_layout.addWidget(preset_card)
+        preset_card.hide()
+        aside_layout.addStretch(1)
+        inputs_panel.set_cards(inputs_left, source_aside)
         inputs_lay.addWidget(inputs_panel)
         inputs_lay.addStretch(1)
 
@@ -1749,7 +1705,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         )
         self.compliance_sector_width = TrimmedDoubleSpinBox(); self.compliance_sector_width.setRange(0.0, 180.0); self.compliance_sector_width.setDecimals(3); self.compliance_sector_width.setSingleStep(5.0); self.compliance_sector_width.setValue(float(self.store.get("compliance_sector_width", 0.0))); self.compliance_sector_width.valueChanged.connect(lambda v: self.store.set("compliance_sector_width", float(v)))
         self.compliance_sector_center = TrimmedDoubleSpinBox(); self.compliance_sector_center.setRange(0.0, 1000.0); self.compliance_sector_center.setDecimals(6); self.compliance_sector_center.setSingleStep(0.1); self.compliance_sector_center.setValue(float(self.store.get("compliance_sector_center", 0.0))); self.compliance_sector_center.valueChanged.connect(lambda v: self.store.set("compliance_sector_center", float(v)))
-        workbook_card = Card("Beam, workbook, and VSWR smoothing", "Processing")
+        workbook_card = Card("Smoothing")
         workbook_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         workbook_card.setMinimumWidth(320)
         workbook_form = QFormLayout()
@@ -1758,15 +1714,13 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         workbook_form.setVerticalSpacing(8)
         workbook_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         workbook_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        add_form_row(workbook_form, "Beam smooth", StepperField(self.beam_smooth), "Smoothing window used while creating the workbook from the far-field files. Higher values smooth more aggressively.")
-        add_form_row(workbook_form, "Theta window", StepperField(self.theta_window), "Angular window in degrees used for the beamwidth calculation around the main lobe.")
-        add_form_row(workbook_form, "ADF manufacturer", self.adf_manufacturer, "Antenna manufacturer written into the ADF envelope export.")
-        add_form_row(workbook_form, "ADF model", self.adf_model, "Antenna model written into the ADF envelope export. Leave blank to use the project name.")
-        add_form_row(workbook_form, "Plot smooth", StepperField(self.plot_smooth), "Smoothing window applied to the workbook-based line plots.")
-        add_form_row(workbook_form, "VSWR smooth", StepperField(self.vswr_smooth), "Smoothing window applied to the VSWR traces.")
+        add_form_row(workbook_form, "Beam workbook", StepperField(self.beam_smooth), "Smoothing window used while creating the workbook from the far-field files. Higher values smooth more aggressively.")
+        add_form_row(workbook_form, "Beamwidth theta window (°)", StepperField(self.theta_window), "Angular window in degrees used for the beamwidth calculation around the main lobe.")
+        add_form_row(workbook_form, "Workbook plots", StepperField(self.plot_smooth), "Smoothing window applied to the workbook-based line plots.")
+        add_form_row(workbook_form, "VSWR trace", StepperField(self.vswr_smooth), "Smoothing window applied to the VSWR traces.")
         workbook_card.body.addLayout(workbook_form)
 
-        compliance_card = Card("Standards compliance", "ETSI / FCC")
+        compliance_card = Card("Compliance and ADF")
         compliance_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         compliance_card.setMinimumWidth(320)
         compliance_form = QFormLayout()
@@ -1777,35 +1731,47 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         compliance_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         add_form_row(
             compliance_form,
-            "Frequency min",
+            "Minimum frequency (GHz)",
             StepperField(self.compliance_fmin),
             "Minimum frequency included in the compliance calculation and ADF envelope, in GHz (inclusive). Use 0 for no lower bound.",
         )
         add_form_row(
             compliance_form,
-            "Frequency max",
+            "Maximum frequency (GHz)",
             StepperField(self.compliance_fmax),
             "Maximum frequency included in the compliance calculation and ADF envelope, in GHz (inclusive). Use 0 for no upper bound.",
         )
+        add_form_row(compliance_form, "ADF manufacturer", self.adf_manufacturer, "Antenna manufacturer written into the ADF envelope export.")
+        add_form_row(compliance_form, "ADF model", self.adf_model, "Antenna model written into the ADF envelope export. Leave blank to use the project name.")
+        compliance_card.body.addLayout(compliance_form)
+        sector_fields = QWidget()
+        sector_form = QFormLayout(sector_fields)
+        sector_form.setContentsMargins(0, 0, 0, 0)
+        sector_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         add_form_row(
-            compliance_form,
+            sector_form,
             "Omit angle range",
             self.compliance_omit_angle_range,
             "Inclusive boresight-angle range omitted from ETSI and FCC pattern comparisons, for example 179-180. Leave blank to omit nothing.",
         )
         add_form_row(
-            compliance_form,
+            sector_form,
             "Sector width (2alpha)",
             StepperField(self.compliance_sector_width),
             "Declared single-beam sector width in degrees for ETSI EN 302 326-3. Use 0 to disable sector evaluation; enabled values must be 15 to 180 degrees.",
         )
         add_form_row(
-            compliance_form,
+            sector_form,
             "Sector centre f0",
             StepperField(self.compliance_sector_center),
             "Centre of the antenna's declared operating frequency range in GHz. Use 0 to derive it from the midpoint of the compliance frequency window; both frequency bounds must then be set.",
         )
-        compliance_card.body.addLayout(compliance_form)
+        sector_toggle = QPushButton("Sector and angle settings")
+        sector_toggle.setCheckable(True)
+        sector_toggle.toggled.connect(sector_fields.setVisible)
+        compliance_card.body.addWidget(sector_toggle)
+        compliance_card.body.addWidget(sector_fields)
+        sector_fields.hide()
 
         frequency_card = Card("Shared frequency window", "Frequency")
         frequency_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -1816,10 +1782,10 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         frequency_form.setVerticalSpacing(8)
         frequency_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         frequency_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        add_form_row(frequency_form, "Shared x tick", StepperField(self.shared_xstep), "Spacing between x-axis tick labels used by both workbook plots and the VSWR plot, in GHz.")
-        add_form_row(frequency_form, "Shared fmin", StepperField(self.shared_fmin), "Lower frequency bound used by both workbook plots and the VSWR plot, in GHz. Use 0 to keep the full range.")
-        add_form_row(frequency_form, "Shared fmax", StepperField(self.shared_fmax), "Upper frequency bound used by both workbook plots and the VSWR plot, in GHz. Use 0 to keep the full range.")
-        add_form_row(frequency_form, "Shared x axis", self.shared_xlog, "Switch both workbook plots and the VSWR plot between linear and logarithmic x-axis scaling.")
+        add_form_row(frequency_form, "Minimum (GHz)", StepperField(self.shared_fmin), "Lower frequency bound used by both workbook plots and the VSWR plot. Use 0 to keep the full range.")
+        add_form_row(frequency_form, "Maximum (GHz)", StepperField(self.shared_fmax), "Upper frequency bound used by both workbook plots and the VSWR plot. Use 0 to keep the full range.")
+        add_form_row(frequency_form, "Tick spacing (GHz)", StepperField(self.shared_xstep), "Spacing between x-axis tick labels used by both workbook plots and the VSWR plot.")
+        add_form_row(frequency_form, "Frequency axis", self.shared_xlog, "Switch both workbook plots and the VSWR plot between linear and logarithmic x-axis scaling.")
         frequency_card.body.addLayout(frequency_form)
         gain_range_card = Card("Gain range", "Ranges")
         gain_range_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -1902,7 +1868,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.angle_step = NoWheelSpinBox(); self.angle_step.setRange(5, 90); self.angle_step.setSingleStep(5); self.angle_step.setValue(int(self.store.get("angle", 30))); self.angle_step.valueChanged.connect(lambda v: self.store.set("angle", int(v)))
         self.clip_db = TrimmedDoubleSpinBox(); self.clip_db.setRange(-120.0, 0.0); self.clip_db.setDecimals(6); self.clip_db.setSingleStep(0.5); self.clip_db.setValue(float(self.store.get("clip", -30.0))); self.clip_db.valueChanged.connect(lambda v: self.store.set("clip", float(v)))
         self.rings.setToolTip("Comma-separated dB ring values used on the polar plots.")
-        plot_color_card = Card("Plot colors")
+        plot_color_card = Card("Trace styling")
         plot_color_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         plot_color_card.setMinimumWidth(320)
         plot_color_form = QFormLayout()
@@ -1912,12 +1878,19 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         plot_color_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         plot_color_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         add_form_row(plot_color_form, "Grid color", self.plot_grid, "Grid and axis color used across the cartesian, polar, and VSWR plots.")
-        add_form_row(plot_color_form, "Line color 1", self.plot_line1, "Primary line color used across the cartesian, polar, and VSWR plots.")
-        add_form_row(plot_color_form, "Line color 2", self.plot_line2, "Secondary line color used across the cartesian, polar, and VSWR plots.")
-        add_form_row(plot_color_form, "3 dB", self.beamwidth_3db_color, "Line color used for 3 dB E-plane and H-plane beamwidth plots.")
-        add_form_row(plot_color_form, "6 dB", self.beamwidth_6db_color, "Line color used for 6 dB E-plane and H-plane beamwidth plots.")
-        add_form_row(plot_color_form, "10 dB", self.beamwidth_10db_color, "Line color used for 10 dB E-plane and H-plane beamwidth plots.")
+        add_form_row(plot_color_form, "Trace 1 color", self.plot_line1, "Primary line color used across the cartesian, polar, and VSWR plots.")
+        add_form_row(plot_color_form, "Trace 2 color", self.plot_line2, "Secondary line color used across the cartesian, polar, and VSWR plots.")
+        add_form_row(plot_color_form, "Line width", StepperField(self.cartesian_line_width), "Trace thickness used by the workbook cartesian plots and the VSWR plot.")
+        add_form_row(plot_color_form, "Legend font", StepperField(self.cartesian_legend_font_size), "Font size used by exported cartesian and VSWR legends.")
         plot_color_card.body.addLayout(plot_color_form)
+        beam_colors = Card("Beamwidth colors")
+        beam_colors_form = QFormLayout()
+        beam_colors_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        for threshold, field in (
+            ("3 dB", self.beamwidth_3db_color), ("6 dB", self.beamwidth_6db_color), ("10 dB", self.beamwidth_10db_color),
+        ):
+            add_form_row(beam_colors_form, threshold, field, f"Trace color for the {threshold} beamwidth plots.")
+        beam_colors.body.addLayout(beam_colors_form)
 
         polar_color_card = Card("Polar plot colors")
         polar_color_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -1944,11 +1917,9 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         cartesian_metrics_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         cartesian_metrics_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         add_form_row(cartesian_metrics_form, "Grid width", StepperField(self.cartesian_grid_line_width), "Line width used by cartesian grid lines, axes, and tick marks.")
-        add_form_row(cartesian_metrics_form, "Line width", StepperField(self.cartesian_line_width), "Trace thickness used by the workbook cartesian plots and the VSWR plot.")
         add_form_row(cartesian_metrics_form, "Figure width", StepperField(self.cartesian_figure_width), "Width used when rendering cartesian SVG plots.")
         add_form_row(cartesian_metrics_form, "Figure height", StepperField(self.cartesian_figure_height), "Height used when rendering cartesian SVG plots.")
         add_form_row(cartesian_metrics_form, "Font size", StepperField(self.cartesian_font_size), "Base font size used by cartesian plot labels and tick labels.")
-        add_form_row(cartesian_metrics_form, "Legend font", StepperField(self.cartesian_legend_font_size), "Font size used by exported cartesian and VSWR legends.")
         cartesian_metrics_card.body.addLayout(cartesian_metrics_form)
 
         polar_metrics_card = Card("Polar styling")
@@ -1993,7 +1964,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         add_form_row(legend_form, "VSWR legends", self.vswr_legend_labels, "Optional comma-separated legend labels for the VSWR plot, in trace order.")
         legend_card.body.addLayout(legend_form)
 
-        metadata_card = Card("PDF metadata", "Document")
+        metadata_card = Card("PDF settings")
         metadata_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         metadata_card.setMinimumWidth(320)
         self.datasheet_template_combo = QComboBox()
@@ -2002,54 +1973,105 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.datasheet_template_combo.currentIndexChanged.connect(self.on_datasheet_template_selected)
         self.pdf_metadata_author = QLineEdit(str(self.store.get("pdf_metadata_author", DEFAULT_PDF_METADATA_AUTHOR)))
         self.pdf_metadata_author.textChanged.connect(lambda v: self.store.set("pdf_metadata_author", v))
+        self.technical_sheet_combo = QComboBox()
+        self.technical_sheet_combo.activated.connect(self._select_technical_sheet)
         metadata_form = QFormLayout()
         metadata_form.setContentsMargins(0, 0, 0, 0)
         metadata_form.setHorizontalSpacing(10)
         metadata_form.setVerticalSpacing(8)
         metadata_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         metadata_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        add_form_row(metadata_form, "Export style", self.datasheet_template_combo, "PDF template used as the datasheet export style.")
-        add_form_row(metadata_form, "Author", self.pdf_metadata_author, "Author value written into the exported PDF metadata.")
+        add_form_row(metadata_form, "Template", self.datasheet_template_combo, "PDF template used as the datasheet export style.")
+        add_form_row(metadata_form, "Technical data sheet", self.technical_sheet_combo, "Worksheet used to populate the datasheet specifications.")
+        add_form_row(metadata_form, "PDF author", self.pdf_metadata_author, "Author value written into the exported PDF metadata.")
         metadata_card.body.addLayout(metadata_form)
 
         processing_panel = ResponsiveCardPanel(max_columns=2, min_card_width=320)
         self.processing_panel = processing_panel
         processing_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        processing_panel.set_cards([
-            workbook_card,
-            compliance_card,
-            frequency_card,
-            gain_range_card,
-            beamwidth_range_card,
-            efficiency_range_card,
-            vswr_range_card,
-        ])
-        self.ranges_panel = processing_panel
-        processing_lay.addWidget(processing_panel, 1)
+        processing_panel.set_cards([frequency_card, compliance_card, workbook_card])
+        self.ranges_panel = ResponsiveCardPanel(max_columns=2, min_card_width=320)
+        self.ranges_panel.set_cards([gain_range_card, beamwidth_range_card, efficiency_range_card, vswr_range_card])
+        ranges_toggle = QPushButton("Plot axis ranges")
+        ranges_toggle.setCheckable(True)
+        ranges_toggle.toggled.connect(self.ranges_panel.setVisible)
+        self.ranges_panel.hide()
+        processing_lay.addWidget(processing_panel)
+        processing_lay.addWidget(ranges_toggle)
+        processing_lay.addWidget(self.ranges_panel)
         processing_lay.addStretch(1)
 
-        colors_panel = ResponsiveCardPanel(max_columns=2, min_card_width=320)
+        colors_panel = ResponsiveCardPanel(max_columns=1, min_card_width=300)
         self.colors_panel = colors_panel
         colors_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        colors_panel.set_cards([plot_color_card, polar_color_card, cartesian_metrics_card, polar_metrics_card])
-        style_lay.addWidget(colors_panel, 1)
-
-        style_lay.addWidget(legend_card, 1)
+        colors_panel.set_cards([plot_color_card, legend_card])
+        preview_card, preview_layout = desk_panel("Plot preview")
+        self.plot_preview = PlotStylePreview(self._desk_vswr_preview_command, self._desk_existing_plot)
+        preview_layout.addWidget(self.plot_preview, 1)
+        trace_group = QTabWidget()
+        trace_group.setDocumentMode(True)
+        trace_group.addTab(colors_panel, "Cartesian")
+        trace_group.addTab(polar_color_card, "Polar")
+        trace_group.currentChanged.connect(lambda index: self.plot_preview.choice.setCurrentIndex(2 if index else 0))
+        style_columns = ResponsiveInputsPanel(main_min_width=330, side_width=480)
+        style_columns.set_cards(trace_group, preview_card)
+        style_lay.addWidget(style_columns)
+        self.plot_preview_timer = QTimer(self)
+        self.plot_preview_timer.setSingleShot(True)
+        self.plot_preview_timer.setInterval(240)
+        self.plot_preview_timer.timeout.connect(self._refresh_visible_plot_preview)
+        advanced_style = ResponsiveCardPanel(max_columns=2, min_card_width=300)
+        advanced_style.set_cards([cartesian_metrics_card, polar_metrics_card])
+        beam_colors_toggle = QPushButton("Beamwidth colors")
+        beam_colors_toggle.setCheckable(True)
+        beam_colors_toggle.toggled.connect(beam_colors.setVisible)
+        beam_colors.hide()
+        style_lay.addWidget(beam_colors_toggle)
+        style_lay.addWidget(beam_colors)
+        advanced_style_toggle = QPushButton("Figure size and fonts")
+        advanced_style_toggle.setCheckable(True)
+        advanced_style_toggle.toggled.connect(advanced_style.setVisible)
+        advanced_style.hide()
+        style_lay.addWidget(advanced_style_toggle)
+        style_lay.addWidget(advanced_style)
+        reset_style = QPushButton("Reset plot style")
+        reset_style.clicked.connect(self._reset_desk_plot_style)
+        style_lay.addWidget(reset_style, 0, Qt.AlignLeft)
+        for selector in (*plot_color_card.findChildren(StudioColorSelector),
+                         *polar_color_card.findChildren(StudioColorSelector),
+                         *beam_colors.findChildren(StudioColorSelector)):
+            selector.prev_btn.hide()
+            selector.next_btn.hide()
+            selector.swatch.hide()
         style_lay.addStretch(1)
 
-        document_lay.addWidget(metadata_card)
+        document_form = QWidget()
+        document_form_layout = QVBoxLayout(document_form)
+        document_form_layout.setContentsMargins(0, 0, 0, 0)
+        document_form_layout.addWidget(metadata_card)
+        document_form_layout.addWidget(radiation_card)
+        document_form_layout.addStretch(1)
+        document_aside, document_aside_layout = desk_panel("Datasheet output")
+        self.desk_document_filename = heading("Datasheet PDF")
+        self.desk_document_filename.setWordWrap(True)
+        self.desk_document_summary = detail()
+        document_aside_layout.addWidget(self.desk_document_filename)
+        document_aside_layout.addWidget(self.desk_document_summary)
+        review_steps = QPushButton("Review build steps")
+        review_steps.setObjectName("primaryButton")
+        review_steps.clicked.connect(lambda: self._show_desk_page(1))
+        document_aside_layout.addWidget(review_steps)
+        document_aside_layout.addStretch(1)
+        document_columns = ResponsiveInputsPanel(main_min_width=435, side_width=310)
+        document_columns.set_cards(document_form, document_aside)
+        document_lay.addWidget(document_columns)
         document_lay.addStretch(1)
 
-        self.workflow_tabs.addTab(inputs_scroll, "Inputs")
-        self.workflow_tabs.addTab(processing_scroll, "Processing")
-        self.workflow_tabs.addTab(style_scroll, "Style")
+        self.workflow_tabs.addTab(inputs_scroll, "Sources")
         self.workflow_tabs.addTab(document_scroll, "Document")
-        self.workflow_tabs.addTab(run_scroll, "Run")
-        self.workflow_tabs.setTabToolTip(0, "Far-field, Touchstone, and Technical Data inputs.")
-        self.workflow_tabs.setTabToolTip(1, "Beam, workbook, VSWR, and axis-range controls.")
-        self.workflow_tabs.setTabToolTip(2, "Plot colors, polar presentation, and legend labels.")
-        self.workflow_tabs.setTabToolTip(3, "Document-wide fields used by exported files.")
-        self.workflow_tabs.setTabToolTip(4, "Run the pipeline, inspect readiness, and manage generated artifacts.")
+        self.workflow_tabs.addTab(processing_scroll, "Processing")
+        self.workflow_tabs.addTab(style_scroll, "Plot style")
+        self.build_desk_shell(root_lay, run_scroll, output_scroll)
         self.setCentralWidget(root)
 
         self.console_window = ConsoleWindow(self, self.store)
@@ -2063,7 +2085,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self._sync_theme_selector()
         self._sync_console_toggle()
         self._sync_help_toggle()
-        restore_index = int(self.store.get("studio_nav_index", 0))
+        restore_index = int(self.store.get("desk_setup_tab", 0))
         self.workflow_tabs.setCurrentIndex(max(0, min(restore_index, self.workflow_tabs.count() - 1)))
         self.on_tab_changed(self.workflow_tabs.currentIndex())
 
@@ -2076,7 +2098,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         scroll.setWidget(content)
         return scroll, content, layout
 
@@ -2084,10 +2106,11 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         for index in range(self.workflow_tabs.count()):
             if self.workflow_tabs.tabText(index) == title:
                 self.workflow_tabs.setCurrentIndex(index)
+                self._show_desk_page(0)
                 return
 
     def _show_inputs_tab(self) -> None:
-        self._select_workflow_tab("Inputs")
+        self._select_workflow_tab("Sources")
 
     def _show_processing_tab(self) -> None:
         self._select_workflow_tab("Processing")
@@ -2186,10 +2209,107 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
                 "QPushButton:disabled { background: #f5eeee; border-color: #d9aaaa; color: #a98080; }"
             )
 
+    def _sync_technical_data_mode(self, *_args) -> None:
+        google = self.technical_data_mode.currentIndex() == 1
+        using_google = self.technical_data_is_google_sheet()
+        different_mode = bool(self.selected_technical_data() and google != using_google)
+        self.desk_technical_mode_note.setVisible(different_mode)
+        self.desk_technical_mode_note.setText(
+            "A Google Sheet is currently selected." if using_google else "An Excel workbook is currently selected."
+        )
+        self.technical_data_field.setVisible(not different_mode)
+        self.technical_data_field.setPlaceholderText(
+            "Choose a Google Sheet" if google else "Select an .xlsx or .xlsm file"
+        )
+        self.select_technical_data_button.setVisible(not google)
+        self.google_sheet_technical_data_button.setVisible(google)
+        self.google_credentials_button.setVisible(google and using_google)
+
+    def local_technical_sheet_names(self) -> list[str]:
+        value = self.selected_technical_data()
+        source = Path(value)
+        signature = None
+        try:
+            if not value or is_url(value) or not source.is_file():
+                return []
+            stat = source.stat()
+            signature = (source, stat.st_mtime_ns, stat.st_size)
+            if signature == self._technical_sheet_source:
+                return self._technical_sheet_names
+            with ZipFile(source) as workbook:
+                data = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
+            names = [
+                node.attrib["name"] for node in data.findall("./{*}sheets/{*}sheet")
+                if "name" in node.attrib
+            ]
+        except (OSError, KeyError, BadZipFile, ElementTree.ParseError):
+            names = []
+        self._technical_sheet_source = signature
+        self._technical_sheet_names = names
+        return names
+
+    def _refresh_technical_sheet_choices(self) -> None:
+        google = self.technical_data_is_google_sheet()
+        names = [("Default (Datasheet)" if google else "Automatic (workbook)", "")]
+        sheets = self.local_technical_sheet_names()
+        names.extend((sheet, sheet) for sheet in sheets)
+        value = self._technical_sheet_override
+        if value and value not in sheets:
+            names.append((f"{value} (missing)", value))
+        combo = self.technical_sheet_combo
+        with QSignalBlocker(combo):
+            items = [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]
+            if names != items:
+                combo.clear()
+                for label, key in names:
+                    combo.addItem(label, key)
+            combo.setCurrentIndex(combo.findData(value))
+        combo.setEnabled(bool(sheets or value))
+
+    def _select_technical_sheet(self, index: int) -> None:
+        self._technical_sheet_override = str(self.technical_sheet_combo.itemData(index) or "")
+        self._mark_project_dirty()
+
+    def _desk_vswr_preview_command(self, output: Path) -> list[str]:
+        source = self.selected_s2p()
+        if not source or not Path(source).is_file() or not self._frequency_window_is_valid():
+            return []
+        return build_vswr_command(
+            python_executable=which_python(),
+            script_path=SCRIPT_VSWR,
+            touchstone_path=source,
+            output_path=output,
+            settings=self.current_preset_settings(),
+        )
+
+    def _desk_existing_plot(self, index: int) -> Path | None:
+        paths = self._stage_output_files("plot") if self.active_project_slug else []
+        if index == 1:
+            return next((path for path in paths if path.name.endswith("-gain.svg") and path.is_file()), None)
+        return next((path for path in paths if path.parent.name == "polar_combined" and path.suffix == ".svg"), None)
+
+    def _refresh_visible_plot_preview(self) -> None:
+        if self.plot_preview.isVisible() and not self.studio_run_active():
+            self.plot_preview.refresh()
+
+    def _reset_desk_plot_style(self) -> None:
+        if not self.active_project_slug:
+            return
+        defaults = self._default_project_settings()
+        self.apply_preset_values({
+            key: value for key, value in defaults.items()
+            if key.startswith(("cartesian_", "polar_", "plot_line_"))
+            or key.endswith(("_legend_labels", "db_color"))
+            or key in {"grid_color", "rings", "angle", "clip"}
+        })
+        self._mark_project_dirty()
+
     def on_tab_changed(self, index: int) -> None:
         if index < 0:
             return
-        self.store.set("studio_nav_index", index)
+        self.store.set("desk_setup_tab", index)
+        if self.workflow_tabs.tabText(index) == "Plot style":
+            self.plot_preview_timer.start()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -2215,6 +2335,8 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.ffs_list.clear()
         self.s2p_field.clear()
         self.technical_data_field.clear()
+        self.technical_data_mode.setCurrentIndex(0)
+        self._technical_sheet_override = ""
         self.beam_smooth.setValue(5)
         self.theta_window.setValue(8.0)
         self.adf_manufacturer.clear()
@@ -2460,6 +2582,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         for key, label in (
             ("touchstone_file", "Touchstone file"),
             ("technical_data_file", "Technical Data source"),
+            ("technical_data_sheet", "Technical data sheet"),
             ("active_preset", "Last applied preset"),
             ("radiation_pattern_frequencies_ghz", "Radiation frequencies"),
         ):
@@ -2544,26 +2667,12 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             return {
                 "base_font_size": 11,
                 "widget_font_size": 11,
-                "title_band_radius": 24,
-                "workspace_shell_radius": 24,
                 "card_radius": 18,
-                "root_margin": 14,
-                "root_spacing": 14,
-                "title_margins": (18, 14, 18, 14),
-                "title_spacing": 12,
-                "brand_spacing": 3,
-                "title_tools_spacing": 8,
-                "shell_margin": 14,
-                "shell_spacing": 10,
-                "scroll_top_margin": 2,
-                "scroll_spacing": 10,
                 "card_margin": 14,
                 "card_spacing": 7,
                 "card_body_spacing": 7,
                 "panel_gap": 10,
                 "button_gap": 6,
-                "command_panel_min_card_width": 320,
-                "command_left_max_width": 340,
                 "readiness_panel_min_card_width": 150,
                 "inputs_main_min_width": 460,
                 "inputs_side_width": 360,
@@ -2571,16 +2680,9 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
                 "ranges_panel_min_card_width": 300,
                 "colors_panel_min_card_width": 300,
                 "hero_min_button_width": 132,
-                "project_min_button_width": 118,
-                "ffs_min_button_width": 118,
-                "s2p_min_button_width": 122,
-                "ffs_list_min_height": 140,
-                "brand_title_size": 19,
-                "brand_subtitle_size": 10.25,
                 "run_info_size": 10.25,
                 "card_title_size": 13,
                 "eyebrow_size": 9,
-                "project_name_size": 17.5,
                 "helper_size": 10.25,
                 "badge_font_size": 9,
                 "badge_padding": (5, 9),
@@ -2597,26 +2699,12 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         return {
             "base_font_size": 12,
             "widget_font_size": 12,
-            "title_band_radius": 28,
-            "workspace_shell_radius": 28,
             "card_radius": 20,
-            "root_margin": 18,
-            "root_spacing": 16,
-            "title_margins": (22, 20, 22, 20),
-            "title_spacing": 16,
-            "brand_spacing": 6,
-            "title_tools_spacing": 10,
-            "shell_margin": 20,
-            "shell_spacing": 14,
-            "scroll_top_margin": 6,
-            "scroll_spacing": 14,
             "card_margin": 18,
             "card_spacing": 10,
             "card_body_spacing": 10,
             "panel_gap": 14,
             "button_gap": 10,
-            "command_panel_min_card_width": 360,
-            "command_left_max_width": 390,
             "readiness_panel_min_card_width": 170,
             "inputs_main_min_width": 520,
             "inputs_side_width": 400,
@@ -2624,16 +2712,9 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             "ranges_panel_min_card_width": 320,
             "colors_panel_min_card_width": 320,
             "hero_min_button_width": 150,
-            "project_min_button_width": 130,
-            "ffs_min_button_width": 135,
-            "s2p_min_button_width": 145,
-            "ffs_list_min_height": 170,
-            "brand_title_size": 24,
-            "brand_subtitle_size": 11.5,
             "run_info_size": 11.5,
             "card_title_size": 15,
             "eyebrow_size": 9.5,
-            "project_name_size": 20.5,
             "helper_size": 11.5,
             "badge_font_size": 10,
             "badge_padding": (7, 11),
@@ -2651,27 +2732,16 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
     def _set_pipeline_details_visible(self, visible: bool) -> None:
         self.pipeline_details.setVisible(visible)
         self.pipeline_details_toggle.setChecked(visible)
-        self.pipeline_details_toggle.setText("Hide Details" if visible else "Show Details")
+        self.pipeline_details_toggle.setText("Hide individual stages" if visible else "Show individual stages")
 
     def _on_pipeline_details_toggled(self, checked: bool) -> None:
         self._set_pipeline_details_visible(checked)
 
     def _apply_layout_metrics(self) -> None:
         metrics = self._layout_metrics()
-        root_margin = int(metrics["root_margin"])
-        self.root_lay.setContentsMargins(root_margin, root_margin, root_margin, root_margin)
-        self.root_lay.setSpacing(int(metrics["root_spacing"]))
-        left, top, right, bottom = metrics["title_margins"]
-        self.title_lay.setContentsMargins(int(left), int(top), int(right), int(bottom))
-        self.title_lay.setSpacing(int(metrics["title_spacing"]))
-        self.brand_lay.setSpacing(int(metrics["brand_spacing"]))
-        self.title_tools.setSpacing(int(metrics["title_tools_spacing"]))
-        shell_margin = int(metrics["shell_margin"])
-        self.shell_lay.setContentsMargins(shell_margin, shell_margin, shell_margin, shell_margin)
-        self.shell_lay.setSpacing(int(metrics["shell_spacing"]))
         for layout in self._scroll_page_layouts:
-            layout.setContentsMargins(0, int(metrics["scroll_top_margin"]), 0, 0)
-            layout.setSpacing(int(metrics["scroll_spacing"]))
+            layout.setContentsMargins(18, 12, 18, 12)
+            layout.setSpacing(12)
         for card in self.findChildren(Card):
             layout = card.layout()
             if not isinstance(layout, QVBoxLayout):
@@ -2682,7 +2752,6 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             card.body.setSpacing(int(metrics["card_body_spacing"]))
         panel_gap = int(metrics["panel_gap"])
         for panel, min_width in (
-            (self.command_panel, int(metrics["command_panel_min_card_width"])),
             (self.readiness_panel, int(metrics["readiness_panel_min_card_width"])),
             (self.processing_panel, int(metrics["processing_panel_min_card_width"])),
             (self.ranges_panel, int(metrics["ranges_panel_min_card_width"])),
@@ -2700,28 +2769,13 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         button_gap = int(metrics["button_gap"])
         for panel, min_width in (
             (self.hero_actions, int(metrics["hero_min_button_width"])),
-            (self.project_actions, int(metrics["project_min_button_width"])),
-            (self.ffs_actions, int(metrics["ffs_min_button_width"])),
-            (self.s2p_actions, int(metrics["s2p_min_button_width"])),
         ):
             panel.min_button_width = min_width
             panel.grid.setHorizontalSpacing(button_gap)
             panel.grid.setVerticalSpacing(button_gap)
             panel.refresh_layout(force=True)
         self.pipeline_details_layout.setSpacing(int(metrics["card_body_spacing"]))
-        self.ffs_list.setMinimumHeight(int(metrics["ffs_list_min_height"]))
-        self.command_left.setMaximumWidth(int(metrics["command_left_max_width"]))
-        compact = self._compact_layout
-        self.brand_subtitle.setVisible(not compact)
-        self.run_help_label.setVisible(not compact)
-        self.project_help_label.setVisible(not compact)
-        self.preset_help_label.setVisible(not compact)
-        self.ffs_help_label.setVisible(not compact)
-        self.pipeline_details_toggle.setVisible(compact)
-        if compact:
-            self._set_pipeline_details_visible(False)
-        else:
-            self._set_pipeline_details_visible(True)
+        self.desk_rail.setFixedWidth(184 if self._compact_layout else 218)
 
     def _update_layout_mode(self, force: bool = False) -> None:
         compact = self._should_use_compact_layout()
@@ -2758,16 +2812,10 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
                 QScrollArea { background: transparent; border: none; }
                 QLabel { color: %(text_color)s; }
                 QMainWindow, QDialog { color: %(text_color)s; }
-                #titleBand { border-radius: %(title_band_radius)spx; background: %(title_band_bg)s; }
-                #workspaceShell { background: %(shell_bg)s; border: 1px solid %(shell_border)s; border-radius: %(workspace_shell_radius)spx; }
-                #brandTitle { color: white; font-size: %(brand_title_size)gpt; font-weight: 700; }
-                #brandSubtitle { color: %(title_subtle)s; font-size: %(brand_subtitle_size)gpt; font-weight: 500; }
                 #runInfo { color: %(text_color)s; font-size: %(run_info_size)gpt; }
                 #card { background: %(card_bg)s; border: 1px solid %(card_border)s; border-radius: %(card_radius)spx; }
                 #cardTitle { color: %(title_color)s; font-size: %(card_title_size)gpt; font-weight: 700; }
                 #eyebrow { color: %(eyebrow_color)s; font-size: %(eyebrow_size)gpt; font-weight: 700; }
-                #projectName { color: %(title_color)s; font-size: %(project_name_size)gpt; font-weight: 700; }
-                #projectMeta { color: %(helper_color)s; font-size: %(helper_size)gpt; }
                 #summaryBadge { background: %(badge_bg)s; color: %(badge_text)s; border: 1px solid %(badge_border)s; border-radius: 12px; padding: %(badge_padding_v)spx %(badge_padding_h)spx; font-size: %(badge_font_size)gpt; font-weight: 700; }
                 #helper { color: %(helper_color)s; font-size: %(helper_size)gpt; }
                 #stageTitle { color: %(title_color)s; font-size: %(helper_size)gpt; font-weight: 700; }
@@ -2791,7 +2839,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
                 QPushButton#primaryButton:disabled { background: %(input_bg)s; color: %(helper_color)s; border: 1px solid %(card_border)s; }
                 QPushButton#ghostButton { background: %(ghost_bg)s; }
                 QPushButton#ghostButton:hover { background: %(ghost_hover)s; }
-                QComboBox#themeSelector { min-width: 168px; font-weight: 600; }
+                QComboBox#themeSelector { min-width: 0; font-weight: 600; }
                 QPushButton#stepButton { background: %(step_bg)s; border: 1px solid %(step_border)s; border-radius: 12px; padding: %(step_button_padding_v)spx 0; font-size: %(step_button_font_size)gpt; font-weight: 700; min-width: 30px; }
                 QPushButton#stepButton:hover { background: %(step_hover)s; border-color: #7fb2cf; }
                 QCheckBox#pillCheck { spacing: 8px; padding: %(pill_padding_v)spx %(pill_padding_h)spx; border: 1px solid %(input_border)s; border-radius: 12px; background: %(ghost_bg)s; color: %(title_color)s; font-weight: 600; }
@@ -2799,19 +2847,49 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
                 QCheckBox#pillCheck::indicator { width: 16px; height: 16px; border-radius: 8px; border: 1px solid %(step_border)s; background: transparent; }
                 QCheckBox#pillCheck::indicator:checked { background: %(primary_bg)s; border-color: %(primary_bg)s; }
                 QProgressBar { background: %(progress_bg)s; border: 1px solid %(card_border)s; border-radius: 10px; color: %(title_color)s; min-height: 18px; }
-                QProgressBar::chunk { background: %(primary_bg)s; border-radius: 8px; }
+                QProgressBar::chunk { background: %(primary_bg)s; border-radius: 5px; }
+                #deskRail { background: %(input_bg)s; border: 0; border-right: 1px solid %(card_border)s; }
+                #deskNav { text-align: left; border: 1px solid transparent; background: transparent; padding: 9px 10px; }
+                #deskNav:hover { background: %(button_hover)s; }
+                #deskNav:checked { background: %(badge_bg)s; border-left: 3px solid %(primary_bg)s; color: %(title_color)s; }
+                #deskTitle { font-size: 24pt; font-weight: 700; color: %(title_color)s; }
+                #deskSection { font-size: 14pt; font-weight: 700; color: %(title_color)s; }
+                #deskWarning { font-weight: 600; color: %(state_unsaved_text)s; }
+                #deskPanel { border: 1px solid %(card_border)s; border-radius: 10px; background: %(card_bg)s; }
+                #deskPanel[tone="running"] { border-color: %(primary_bg)s; }
+                #deskPanel[tone="ready"] { border-color: %(state_saved_border)s; }
+                #deskPanel[tone="warning"] { border-color: %(state_unsaved_border)s; }
+                #deskPanel[tone="error"] { border-color: #ed6a70; }
+                #deskCanvas { background: %(input_bg)s; }
+                #deskPaper { background: #ffffff; color: #172433; }
+                QStatusBar { background: %(input_bg)s; border-top: 1px solid %(card_border)s; }
+                QStatusBar::item { border: none; }
+                QTableWidget { background: %(input_bg)s; border: 1px solid %(card_border)s; border-radius: 6px; outline: 0; }
+                QTableWidget::item { border-bottom: 1px solid %(card_border)s; padding: 3px 6px; }
+                QHeaderView::section { color: %(title_color)s; background: %(button_bg)s; border: none; padding: 6px; font-weight: 600; }
+                #workflowTabs QTabBar::tab { background: transparent; border: 0; border-radius: 0; padding: 8px 14px; min-width: 0; }
+                #workflowTabs QTabBar::tab:selected { border-bottom: 3px solid %(primary_bg)s; color: %(title_color)s; }
+                #workflowTabs QTabBar::tab:hover { background: %(button_hover)s; }
+                QScrollArea > QWidget > QWidget { background: %(window_bg)s; }
+                QScrollBar { background: %(input_bg)s; border: 0; }
+                QScrollBar:vertical { width: 10px; }
+                QScrollBar:horizontal { height: 10px; }
+                QScrollBar::handle { background: %(input_border)s; border-radius: 4px; min-height: 24px; min-width: 24px; }
+                QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+                QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+                QToolButton { background: %(button_bg)s; color: %(title_color)s; border: 1px solid %(input_border)s; padding: 6px 12px; }
+                QToolButton:hover { background: %(button_hover)s; }
+                QPushButton, QToolButton, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QPlainTextEdit { border-radius: 7px; }
+                QPushButton:focus, QToolButton:focus, QLineEdit:focus, QComboBox:focus, QTableWidget:focus { border-color: %(palette_highlight)s; }
+                QPushButton#primaryButton { color: %(palette_highlight_text)s; border-radius: 8px; }
+                QPushButton#primaryButton:disabled { color: %(helper_color)s; }
             """ % {
                 **theme,
                 "widget_font_size": metrics["widget_font_size"],
-                "title_band_radius": metrics["title_band_radius"],
-                "workspace_shell_radius": metrics["workspace_shell_radius"],
-                "brand_title_size": metrics["brand_title_size"],
-                "brand_subtitle_size": metrics["brand_subtitle_size"],
                 "run_info_size": metrics["run_info_size"],
                 "card_radius": metrics["card_radius"],
                 "card_title_size": metrics["card_title_size"],
                 "eyebrow_size": metrics["eyebrow_size"],
-                "project_name_size": metrics["project_name_size"],
                 "helper_size": metrics["helper_size"],
                 "badge_font_size": metrics["badge_font_size"],
                 "badge_padding_v": metrics["badge_padding"][0],
@@ -2831,6 +2909,9 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
                 "pill_padding_v": metrics["pill_padding"][0],
                 "pill_padding_h": metrics["pill_padding"][1],
             })
+        self.refresh_desk_icons()
+        self._desk_sources_signature = None
+        self._desk_output_signature = None
 
     def _set_save_state_indicator(self, label: QLabel, text: str, state: str) -> None:
         theme = THEME_STYLES.get(self.theme, THEME_STYLES["light"])
@@ -3190,15 +3271,6 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             return bool(cached)
         return bool(self._cache_set(cache_key, Path(path).exists()))
 
-    def _cached_project_file_count(self) -> int:
-        project_dir = self.project_results_dir()
-        cache_key = f"file_count:{project_dir}"
-        cached = self._cache_get(cache_key)
-        if cached is not None:
-            return int(cached)
-        count = sum(1 for path in project_dir.rglob("*") if path.is_file()) if project_dir.exists() else 0
-        return int(self._cache_set(cache_key, count))
-
     def _path_fingerprint(self, path: str | Path | None) -> dict[str, object]:
         if is_url(path):
             return {
@@ -3256,6 +3328,8 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             snapshot["touchstone"] = self._path_fingerprint(self.selected_s2p())
         if stage_key == "datasheet":
             snapshot["technical_data"] = self._technical_data_snapshot()
+            if self._technical_sheet_override:
+                snapshot["technical_data_sheet"] = self._technical_sheet_override
             snapshot["radiation_pattern_frequencies_ghz"] = None if self._project_radiation_frequencies is None else self.selected_radiation_frequencies()
         if stage_key in {"extract", "plot", "datasheet"}:
             snapshot["beam_workbook"] = self._path_fingerprint(self.deduced_beam_output())
@@ -3266,6 +3340,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
                 self._path_fingerprint(path)
                 for path in self._stage_output_files("plot")
             ]
+            snapshot["vswr_outputs"] = [self._path_fingerprint(path) for path in self._stage_output_files("vswr")]
         return snapshot
 
     def _stage_output_files(self, stage_key: str) -> list[Path]:
@@ -3408,6 +3483,11 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         if not isinstance(snapshot, dict) or not snapshot:
             return bool(self._cache_set(cache_key, True))
         current = self._current_stage_snapshot(stage_key)
+        if stage_key == "datasheet" and "vswr_outputs" not in snapshot:
+            pdf_time = self._path_fingerprint(self.deduced_datasheet_output()).get("mtime_ns", 0)
+            vswr = current["vswr_outputs"]
+            if all(0 < asset.get("mtime_ns", 0) <= pdf_time for asset in vswr):
+                current.pop("vswr_outputs")
         stale = snapshot != current and self._snapshot_with_current_input_paths(snapshot) != current
         return bool(self._cache_set(cache_key, stale))
 
@@ -3438,29 +3518,6 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
 
     def _validation_messages(self) -> list[str]:
         return self._run_preflight_messages(FULL_PIPELINE_STAGE_KEYS)
-
-    def _last_success_timestamp(self) -> str:
-        stamps = [
-            str(self._stage_state(stage_key).get("last_success_at", "")).strip()
-            for stage_key, _label in STAGE_DEFINITIONS
-        ]
-        stamps = [stamp for stamp in stamps if stamp]
-        return max(stamps) if stamps else ""
-
-    def _recent_activity_text(self) -> str:
-        self._ensure_run_state()
-        history = self.project_run_state.get("history", [])
-        if not isinstance(history, list) or not history:
-            return "No stage history yet."
-        lines: list[str] = []
-        for entry in history[:3]:
-            if not isinstance(entry, dict):
-                continue
-            stage_key = str(entry.get("stage", "")).strip()
-            action = str(entry.get("action", "activity")).replace("_", " ")
-            stage_label = STAGE_LABELS.get(stage_key, stage_key.title()) if stage_key else "Project"
-            lines.append(f"{format_timestamp(str(entry.get('at', '')))}: {stage_label} {action}")
-        return "\n".join(lines) if lines else "No stage history yet."
 
     def _latest_failed_stage_key(self) -> str:
         failed: list[tuple[str, str]] = []
@@ -3583,7 +3640,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
     def _refresh_stage_labels(self) -> None:
         if not self.stage_status_labels or not self.stage_open_buttons:
             return
-        is_running = bool(self.proc.running_cmd or self.proc.queue or self._current_stage_key or self._pending_stage_keys)
+        is_running = self.studio_run_active()
         for stage_key, stage_label in STAGE_DEFINITIONS:
             stage_state = self._stage_state(stage_key)
             status = str(stage_state.get("status", "")).strip().lower()
@@ -3696,7 +3753,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             if has_project and self._stage_is_applicable(stage_key)
         ]
         ready_stages = [stage_key for stage_key in applicable_stages if self._stage_output_exists(stage_key)]
-        running = bool(self._current_stage_key or self._pending_stage_keys or self.proc.running_cmd or self.proc.queue)
+        running = self.studio_run_active()
         unsaved_changes = self.has_unsaved_project_changes()
         full_issues = self._run_preflight_issues(FULL_PIPELINE_STAGE_KEYS)
         self.btn_full.setEnabled(not running and not full_issues)
@@ -3804,87 +3861,13 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self._set_readiness_action("Run Full Pipeline", self.run_full, tooltip="Run the full pipeline again for a fresh rebuild.")
 
     def _refresh_project_summary(self) -> None:
-        has_project = bool(self.active_project_slug)
-        messages = self._validation_messages()
-        stale_stages = self._stale_stage_keys() if has_project else []
-        total_ffs = len(self.collect_ffs_items()) if has_project else 0
-        enabled_ffs = self._enabled_ffs_count() if has_project else 0
-        disabled_ffs = max(0, total_ffs - enabled_ffs)
-        if not has_project:
-            self.project_health.setText("Create a project to keep inputs, presets, settings, and outputs together.")
+        if not self.active_project_slug:
             self._set_save_state_indicator(self.project_save_state_indicator, "No project selected", "neutral")
-            self.validation_label.setText(messages[0])
-            self.project_stats_label.setText("No project stats yet.")
-            self.artifact_summary_label.setText("Artifacts will appear here after the first run.")
-            self.last_run_label.setText("Last successful run: never")
-            self.run_state_label.setText("No stage history yet.")
-            self.run_summary.setText("No run summary yet.")
-            self._refresh_run_readiness()
-            self._refresh_stage_labels()
-            return
-
-        artifact_bits: list[str] = []
-        for stage_key, stage_label in STAGE_DEFINITIONS:
-            if not self._stage_is_applicable(stage_key):
-                artifact_bits.append(f"{stage_label}: off")
-            elif self._stage_is_stale(stage_key):
-                artifact_bits.append(f"{stage_label}: stale")
-            elif self._stage_output_exists(stage_key):
-                artifact_bits.append(f"{stage_label}: ready")
-            else:
-                artifact_bits.append(f"{stage_label}: missing")
-        file_count = self._cached_project_file_count()
-        self.project_stats_label.setText(
-            f"Schema v{self._loaded_project_schema_version}->{CURRENT_PROJECT_SCHEMA_VERSION} | "
-            f"{enabled_ffs} enabled / {total_ffs} far-field files"
-            + (f" | {disabled_ffs} disabled" if disabled_ffs else "")
-            + f" | {file_count} file(s) in project folder"
-        )
-        self.artifact_summary_label.setText(" | ".join(artifact_bits))
-        unsaved_changes = self.has_unsaved_project_changes()
-        if unsaved_changes:
+        elif self.has_unsaved_project_changes():
             self._set_save_state_indicator(self.project_save_state_indicator, "Project has unsaved changes", "unsaved")
             self.project_save_state_indicator.set_diff_items(self._project_diff_items())
-            self.project_health.setText("Project changes are pending.")
-            self.run_summary.setText("Current edits are not saved yet.")
         else:
             self._set_save_state_indicator(self.project_save_state_indicator, "Project saved", "saved")
-        if not unsaved_changes and messages:
-            self.validation_label.setText("\n".join(messages))
-            self.project_health.setText(f"Full run needs attention. {len(messages)} item(s) flagged.")
-        elif not unsaved_changes and stale_stages:
-            labels = ", ".join(STAGE_LABELS[key] for key in stale_stages)
-            self.validation_label.setText(f"Outputs are stale for: {labels}")
-            stale_details = [self._stage_stale_detail(key) for key in stale_stages]
-            stale_details = [detail for detail in stale_details if detail]
-            if stale_details:
-                self.project_health.setText(stale_details[0])
-            else:
-                self.project_health.setText(f"Project changed since the last successful run: {labels}.")
-        elif not unsaved_changes:
-            self.validation_label.setText("No validation issues.")
-            self.project_health.setText("Project inputs are ready for a full run.")
-        elif messages:
-            self.validation_label.setText("\n".join(messages))
-        else:
-            self.validation_label.setText("Save or discard the current edits before leaving.")
-        last_success = self._last_success_timestamp()
-        self.last_run_label.setText(f"Last successful run: {format_timestamp(last_success)}" if last_success else "Last successful run: never")
-        self.run_state_label.setText(self._recent_activity_text())
-        if unsaved_changes and not self._current_stage_key:
-            pass
-        elif self._current_stage_key:
-            self.run_summary.setText(self._running_summary_text())
-        else:
-            latest_failed = self._latest_failed_stage_key()
-            if latest_failed:
-                self.run_summary.setText(self._recovery_plan_text())
-            elif stale_stages:
-                self.run_summary.setText(self._recovery_plan_text())
-            elif any(self._stage_is_applicable(stage_key) and self._stage_output_exists(stage_key) for stage_key, _label in STAGE_DEFINITIONS):
-                self.run_summary.setText("Outputs are up to date.")
-            else:
-                self.run_summary.setText("No completed run yet.")
         self._refresh_run_readiness()
         self._refresh_stage_labels()
 
@@ -4013,15 +3996,20 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         source = self.selected_technical_data()
         if not source:
             return ""
+        if self.technical_data_is_google_sheet():
+            return self.prepare_google_technical_data(source)
         try:
-            if self.technical_data_is_google_sheet():
-                source_adapter = GoogleSheetTechnicalDataSource(
-                    source,
-                    self.technical_data_cache_path(),
-                    lambda url, _output: self.download_google_sheet_technical_data(url),
-                )
-                return str(source_adapter.prepare_workbook())
             return str(LocalTechnicalDataSource(Path(source)).prepare_workbook())
+        except TechnicalDataError as exc:
+            raise GoogleSheetDownloadError(str(exc)) from exc
+
+    def prepare_google_technical_data(self, source: str) -> str:
+        adapter = GoogleSheetTechnicalDataSource(
+            source, self.technical_data_cache_path(),
+            lambda url, _output: self.download_google_sheet_technical_data(url),
+        )
+        try:
+            return str(adapter.prepare_workbook())
         except TechnicalDataError as exc:
             raise GoogleSheetDownloadError(str(exc)) from exc
 
@@ -4045,6 +4033,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             ],
             touchstone_file=serialize_workspace_path(THIS_DIR, self.selected_s2p()),
             technical_data_file=serialize_workspace_path(THIS_DIR, self.selected_technical_data()),
+            technical_data_sheet=self._technical_sheet_override,
             settings=self.collect_preset_values(),
             presets=self.project_legacy_presets,
             active_preset=self.project_active_preset,
@@ -4087,23 +4076,18 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             self._refresh_cache = {}
             self._refresh_cache_enabled = True
         try:
-            if self.active_project_slug:
-                project_label = self.active_project_name or self.active_project_slug
-                self.project_name.setText(project_label)
-                self.project_meta.setText(f"Folder: {display_workspace_path(self.project_results_dir())}")
-            else:
-                self.project_name.setText("No project selected")
-                self.project_meta.setText("Create a project to keep inputs, presets, and generated results together.")
-            if self.active_project_slug:
-                suffix = " *" if self.has_unsaved_project_changes() else ""
-                self.project_name.setText(f"{(self.active_project_name or self.active_project_slug)}{suffix}")
-            self.open_s2p_button.setEnabled(bool(self.active_project_slug and self.selected_s2p()))
-            self.open_technical_data_button.setEnabled(bool(self.active_project_slug and self.selected_technical_data()))
+            name = self.active_project_name or self.active_project_slug
+            suffix = " *" if self.has_unsaved_project_changes() else ""
+            self.project_name.setText(f"{name}{suffix}" if name else "No project selected")
             self._update_google_credentials_button_state()
-            self._update_ffs_action_state()
+            self._sync_technical_data_mode()
+            self._refresh_technical_sheet_choices()
             self._refresh_project_summary()
             self._update_project_action_state()
             self.refresh_radiation_frequency_list()
+            self.refresh_generation_desk()
+            if self.plot_preview.isVisible():
+                self.plot_preview_timer.start()
         finally:
             if not was_enabled:
                 self._refresh_cache = {}
@@ -4114,10 +4098,12 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
 
     def _update_project_action_state(self) -> None:
         has_project = bool(self.active_project_slug)
-        is_running = bool(self.proc.running_cmd or self.proc.queue or self._current_stage_key or self._pending_stage_keys)
+        is_running = self.studio_run_active()
         is_dirty = self.has_unsaved_project_changes()
-        self.project_save_button.setEnabled(has_project and is_dirty)
-        self.project_more_button.setEnabled(True)
+        self.workflow_tabs.setEnabled(not is_running)
+        self.project_combo.setEnabled(not is_running)
+        self.project_save_button.setEnabled(has_project and is_dirty and not is_running)
+        self.project_more_button.setEnabled(not is_running)
         self.project_rename_action.setEnabled(has_project)
         self.project_duplicate_action.setEnabled(has_project)
         self.project_delete_action.setEnabled(has_project)
@@ -4148,11 +4134,11 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             self.s2p_field,
             self.technical_data_field,
             self.add_ffs_button,
-            self.remove_ffs_button,
-            self.clear_ffs_button,
+            self.ffs_actions,
+            self.s2p_actions,
             self.select_s2p_button,
-            self.clear_s2p_button,
-            self.open_s2p_button,
+            self.clear_s2p_action,
+            self.open_s2p_action,
             self.select_technical_data_button,
             self.google_sheet_technical_data_button,
             self.google_credentials_button,
@@ -4166,7 +4152,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             self.adf_manufacturer,
             self.adf_model,
         ):
-            widget.setEnabled(has_project)
+            widget.setEnabled(has_project and not is_running)
         self.btn_clear_outputs.setEnabled(has_project and not is_running and has_generated_outputs)
         self.btn_run_needed.setEnabled(can_run_needed)
         if needed_issues:
@@ -4180,8 +4166,14 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         else:
             self.btn_run_needed.setToolTip("No failed or stale outputs need rerun.")
             self.project_run_needed_action.setToolTip("No failed or stale outputs need rerun.")
-        self.btn_cancel.setEnabled(has_project and is_running)
-        self.btn_cancel.setVisible(has_project and is_running)
+        can_cancel = bool(
+            has_project and (self.proc.running_cmd or self.proc.queue or self._current_stage_key or self._pending_stage_keys)
+        )
+        self.btn_cancel.setEnabled(can_cancel or (self._preparing_desk_run and not self._desk_cancel_preparation))
+        self.btn_cancel.setVisible(can_cancel or self._preparing_desk_run)
+        self.open_s2p_action.setEnabled(has_project and not is_running and bool(self.selected_s2p()))
+        self.open_technical_data_button.setEnabled(has_project and not is_running and bool(self.selected_technical_data()))
+        self._update_ffs_action_state()
         self._update_preset_action_state()
 
     def _clear_live_run_progress(self) -> None:
@@ -4286,8 +4278,13 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         slug = str(self.project_combo.currentData() or "")
         if (
             slug != self.active_project_slug
-            and not self._suppress_project_selection_prompt
-            and not self._confirm_pending_project_changes("switching projects")
+            and (
+                self.studio_run_active()
+                or (
+                    not self._suppress_project_selection_prompt
+                    and not self._confirm_pending_project_changes("switching projects")
+                )
+            )
         ):
             self._reverting_project_selection = True
             self.project_combo.blockSignals(True)
@@ -4338,6 +4335,8 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self.s2p_field.setText(display_workspace_path(touchstone))
         technical_data = resolve_project_path(THIS_DIR, project.technical_data_file)
         self.technical_data_field.setText(display_workspace_path(technical_data))
+        self.technical_data_mode.setCurrentIndex(int(self.technical_data_is_google_sheet()))
+        self._technical_sheet_override = project.technical_data_sheet
         self.project_active_preset = project.active_preset
         self.project_legacy_presets = project.presets
         settings = self._legacy_project_settings(project)
@@ -4381,8 +4380,9 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         dialog = ProjectDialog(
             self,
             name=suggested_name,
-            title="Create Project",
-            note_text="Create the project by name first. Add far-field and Touchstone inputs on the Inputs tab, then click Save project.",
+            title="New project",
+            note_text="Add source files after creating the project.",
+            starting_presets=self.preset_names(),
         )
         if dialog.exec() != QDialog.Accepted:
             return
@@ -4394,19 +4394,24 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         if self.project_combo.findData(slug) >= 0:
             QMessageBox.information(self, "Project Exists", f"A project named '{name}' already exists.")
             return
+        preset = dialog.preset_name()
+        settings = self._normalized_preset_values(self.global_presets[preset]) if preset else self._default_project_settings()
+        settings["adf_model"] = self._default_project_settings()["adf_model"]
         project = ProjectRecord(
             name=name,
             slug=slug,
             ffs_items=[],
             touchstone_file="",
             technical_data_file="",
-            settings=self._default_project_settings(),
+            settings=settings,
+            active_preset=preset,
             radiation_pattern_frequencies_ghz=None,
             run_state={},
         )
         project.record_activity("created")
         self.project_store.save_project(project)
         self.refresh_project_list(select_slug=project.slug)
+        self._show_inputs_tab()
 
     def edit_project(self) -> None:
         if not self.active_project_slug:
@@ -4416,7 +4421,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             self,
             name=self.active_project_name,
             title="Edit Project",
-            note_text="Rename the project here. Update far-field and Touchstone inputs on the Inputs tab, then click Save project to persist them.",
+            note_text="Update far-field and Touchstone files under Project setup, then save your changes.",
         )
         if dialog.exec() != QDialog.Accepted:
             return
@@ -4508,6 +4513,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self._mark_project_dirty()
 
     def _set_technical_data(self, path: str) -> None:
+        before = self.selected_technical_data()
         if is_url(path):
             resolved = str(path).strip()
             self.technical_data_field.setText(resolved)
@@ -4515,6 +4521,9 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             resolved = str(resolve_workspace_path(path)) if path else ""
             self.technical_data_field.setText(display_workspace_path(resolved))
         self.store.set("technical_data_xlsx", resolved)
+        if resolved != before:
+            self._technical_sheet_override = ""
+        self.technical_data_mode.setCurrentIndex(int(self.technical_data_is_google_sheet()))
         self._mark_project_dirty()
 
     def preset_names(self) -> list[str]:
@@ -4752,6 +4761,61 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         values["datasheet_template"] = LEGACY_DATASHEET_TEMPLATE_ALIASES.get(template, template)
         return values
 
+    def _choose_and_apply_preset(self) -> None:
+        if not self.active_project_slug or not self.global_presets:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Apply shared preset")
+        dialog.resize(740, 410)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(heading("Apply shared preset", page=True))
+        chooser = QComboBox(accessibleName="Shared preset")
+        chooser.addItems(self.preset_names())
+        index = chooser.findText(self.current_preset_name())
+        if index >= 0:
+            chooser.setCurrentIndex(index)
+        layout.addWidget(chooser)
+        layout.addWidget(heading(f"Changes to {self.active_project_name}"))
+        changes = table(("Setting", "Current", "Preset"), 0)
+        changes.setAccessibleName("Settings changes")
+        layout.addWidget(changes)
+        summary = detail()
+        layout.addWidget(summary)
+        before = self._normalized_preset_values(self.collect_preset_values())
+
+        def update_changes() -> None:
+            after = self._preset_copy_values(self.global_presets[chooser.currentText()])
+            keys = sorted((key for key, value in after.items() if before.get(key) != value), key=self._preset_field_label)
+            changes.setRowCount(len(keys))
+            for row, key in enumerate(keys):
+                set_row(changes, row, (
+                    self._preset_field_label(key), self._display_diff_value(before.get(key)),
+                    self._display_diff_value(after[key]),
+                ))
+            summary.setText(
+                "Source files and port labels stay with this project. Save the project to keep these changes."
+                if keys else "The project already uses these settings."
+            )
+
+        chooser.currentIndexChanged.connect(update_changes)
+        update_changes()
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        apply = buttons.addButton("Apply to project", QDialogButtonBox.AcceptRole)
+        apply.setObjectName("primaryButton")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        buttons.button(QDialogButtonBox.Cancel).setDefault(True)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            name = chooser.currentText()
+            self.refresh_preset_list(select_name=name)
+            self._apply_shared_preset(name, self._preset_copy_values(self.global_presets[name]))
+
+    def _apply_shared_preset(self, name: str, values: dict[str, object]) -> None:
+        self.apply_preset_values(values)
+        self.project_active_preset = name
+        self._mark_project_dirty()
+
     def preview_and_apply_preset(self) -> None:
         name = self.current_preset_name()
         if not self.active_project_slug or name not in self.global_presets:
@@ -4767,9 +4831,7 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             "Apply preset",
         ):
             return
-        self.apply_preset_values(after)
-        self.project_active_preset = name
-        self._mark_project_dirty()
+        self._apply_shared_preset(name, after)
 
     def create_preset(self) -> None:
         if not self.active_project_slug:
@@ -4959,18 +5021,19 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
         self._mark_project_dirty()
 
     def _update_ffs_action_state(self) -> None:
-        has_project = bool(self.active_project_slug)
+        has_project = bool(self.active_project_slug and not self.studio_run_active())
         selected_items = self.ffs_list.selectedItems()
         selected = bool(selected_items)
         count = self.ffs_list.count()
-        self.remove_ffs_button.setEnabled(has_project and selected)
+        self.remove_ffs_action.setEnabled(has_project and selected)
         self.ffs_port_label_field.setEnabled(has_project and selected)
+        self.ffs_port_editor.setVisible(has_project and selected)
         previous = self.ffs_port_label_field.blockSignals(True)
         self.ffs_port_label_field.setText(self._item_port_label(selected_items[0]) if selected else "")
         self.ffs_port_label_field.blockSignals(previous)
-        self.clear_ffs_button.setEnabled(has_project and count > 0)
-        self.ffs_up_button.setEnabled(has_project and selected)
-        self.ffs_down_button.setEnabled(has_project and selected)
+        self.clear_ffs_action.setEnabled(has_project and count > 0)
+        self.ffs_up_action.setEnabled(has_project and selected)
+        self.ffs_down_action.setEnabled(has_project and selected)
 
     def _add_ffs_files(self, files: list[object], save: bool = True):
         existing = {self._item_path(self.ffs_list.item(i)) for i in range(self.ffs_list.count())}
@@ -5189,6 +5252,12 @@ class ModernMainWindow(StudioRunMixin, QMainWindow):
             e.ignore()
             return
         self._closing_app = True
+        if self._preparing_desk_run:
+            self._desk_cancel_preparation = True
+        if self.proc.running_cmd or self.proc.queue:
+            self.cancel_run()
+        self.plot_preview.stop()
+        self.desk_pdf.clear()
         self.store.set("console_visible", bool(hasattr(self, "console_window") and self.console_window.isVisible()))
         self.store.set("help_visible", bool(hasattr(self, "help_window") and self.help_window.isVisible()))
         self._save_geometry()

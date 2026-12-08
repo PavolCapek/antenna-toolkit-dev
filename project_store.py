@@ -101,6 +101,7 @@ class ProjectRecord:
     active_preset: str = ""
     radiation_pattern_frequencies_ghz: list[float] | None = None
     run_state: dict[str, Any] = field(default_factory=dict)
+    technical_data_sheet: str = ""
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "ProjectRecord":
@@ -137,6 +138,7 @@ class ProjectRecord:
             active_preset=active_preset,
             radiation_pattern_frequencies_ghz=radiation_pattern_frequencies_ghz,
             run_state=run_state,
+            technical_data_sheet=str(payload.get("technical_data_sheet") or "").strip(),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -154,6 +156,8 @@ class ProjectRecord:
         }
         if self.radiation_pattern_frequencies_ghz is not None:
             payload["radiation_pattern_frequencies_ghz"] = normalize_radiation_frequencies(self.radiation_pattern_frequencies_ghz) or []
+        if self.technical_data_sheet:
+            payload["technical_data_sheet"] = self.technical_data_sheet
         return payload
 
     @property
@@ -300,6 +304,7 @@ class ProjectStore:
             ffs_items=[dict(item) for item in source.ffs_items],
             touchstone_file=source.touchstone_file,
             technical_data_file=source.technical_data_file,
+            technical_data_sheet=source.technical_data_sheet,
             settings=dict(source.settings),
             presets={str(key): dict(value) for key, value in source.presets.items()},
             active_preset=source.active_preset,

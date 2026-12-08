@@ -1,0 +1,652 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QBoxLayout, QButtonGroup, QFrame, QHeaderView, QHBoxLayout, QLabel,
+    QPlainTextEdit, QPushButton, QStackedWidget, QStyle, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from studio_preview import PdfReview
+from studio_run import DATASHEET_STAGES
+from studio_support import display_workspace_path, open_in_file_manager
+
+
+BUILD_LABELS = {
+    "beam": "Far-field workbook",
+    "extract": "Extract data",
+    "plot": "Radiation plots",
+    "vswr": "VSWR plot",
+    "datasheet": "Datasheet PDF",
+}
+
+
+def heading(text: str, *, page: bool = False) -> QLabel:
+    label = QLabel(text)
+    label.setObjectName("deskTitle" if page else "deskSection")
+    label.setTextFormat(Qt.PlainText)
+    return label
+
+
+def detail(text: str = "") -> QLabel:
+    label = QLabel(text)
+    label.setObjectName("helper")
+    label.setTextFormat(Qt.PlainText)
+    label.setWordWrap(True)
+    return label
+
+
+def panel(title: str = "") -> tuple[QFrame, QVBoxLayout]:
+    frame = QFrame()
+    frame.setObjectName("deskPanel")
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(16, 14, 16, 14)
+    layout.setSpacing(10)
+    if title:
+        layout.addWidget(heading(title))
+    return frame, layout
+
+
+def table(headers: tuple[str, ...], stretch: int, grid: QTableWidget | None = None) -> QTableWidget:
+    if grid is None:
+        grid = QTableWidget()
+    grid.setColumnCount(len(headers))
+    grid.setHorizontalHeaderLabels(headers)
+    grid.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    grid.verticalHeader().hide()
+    grid.verticalHeader().setDefaultSectionSize(38)
+    grid.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+    grid.horizontalHeader().setSectionResizeMode(stretch, QHeaderView.Stretch)
+    grid.setSelectionBehavior(QAbstractItemView.SelectRows)
+    grid.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    grid.setShowGrid(False)
+    grid.setAlternatingRowColors(True)
+    grid.setWordWrap(False)
+    return grid
+
+
+def set_row(grid: QTableWidget, row: int, cells: tuple[str, ...]) -> None:
+    for column, value in enumerate(cells):
+        item = grid.item(row, column)
+        if item is None:
+            item = QTableWidgetItem()
+            grid.setItem(row, column, item)
+        if item.text() != value:
+            item.setText(value)
+            item.setToolTip(value)
+
+
+class SourceTable(QTableWidget):
+    def __init__(self, add_files):
+        super().__init__()
+        self.add_files = add_files
+        self.setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DropOnly)
+
+    @staticmethod
+    def _dropped_files(event) -> list[str]:
+        return [
+            url.toLocalFile() for url in event.mimeData().urls()
+            if url.isLocalFile() and url.toLocalFile().lower().endswith(".ffs")
+        ]
+
+    def dragEnterEvent(self, event) -> None:
+        if self._dropped_files(event):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:
+        if self._dropped_files(event):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        files = self._dropped_files(event)
+        if files:
+            self.add_files(files)
+            event.acceptProposedAction()
+
+
+class BuildColumns(QWidget):
+    def __init__(self, build: QWidget, output: QWidget):
+        super().__init__()
+        layout = QBoxLayout(QBoxLayout.LeftToRight, self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        layout.addWidget(build, 3)
+        layout.addWidget(output, 2)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        direction = QBoxLayout.TopToBottom if self.width() < 850 else QBoxLayout.LeftToRight
+        self.layout().setDirection(direction)
+
+
+class GenerationDeskMixin:
+    def desk_state_color(self, state: str) -> QColor:
+        dark = self.palette().window().color().lightness() < 128
+        colors = {
+            "ready": ("#8bd491", "#255e31"),
+            "warning": ("#ffcd76", "#885000"),
+            "error": ("#ff8992", "#a9212d"),
+            "active": ("#ffac69", "#883f10"),
+        }
+        selected = colors.get(state)
+        return QColor(selected[0 if dark else 1]) if selected else self.palette().text().color()
+
+    def desk_state_label(self, label: QLabel, state: str) -> None:
+        color = self.desk_state_color(state).name()
+        style = f"color: {color};"
+        if label.styleSheet() != style:
+            label.setStyleSheet(style)
+
+    def build_desk_shell(self, root: QVBoxLayout, generate_page: QWidget, output_page: QWidget) -> None:
+        self._desk_run_project = ""
+        self._desk_run_plan: dict[str, str] = {}
+        self._desk_completed_steps: set[str] = set()
+        self._desk_start_error = ""
+        self._desk_sources_signature = None
+        self._desk_output_files: list[Path] = []
+        self._desk_output_signature = None
+        self._desk_pdf_stale = False
+
+        shell = QHBoxLayout()
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        root.addLayout(shell, 1)
+        rail = QFrame()
+        rail.setObjectName("deskRail")
+        rail.setFixedWidth(218)
+        self.desk_rail = rail
+        navigation = QVBoxLayout(rail)
+        navigation.setContentsMargins(13, 14, 13, 12)
+        navigation.setSpacing(7)
+        project_label = detail("Project")
+        project_label.setBuddy(self.project_combo)
+        self.project_combo.setAccessibleName("Active project")
+        navigation.addWidget(project_label)
+        navigation.addWidget(self.project_combo)
+        self.desk_new_project = QPushButton("New project…")
+        self.desk_new_project.setObjectName("primaryButton")
+        self.desk_new_project.clicked.connect(self.create_project)
+        navigation.addWidget(self.desk_new_project)
+        navigation.addWidget(self.project_more_button, 0, Qt.AlignLeft)
+        navigation.addSpacing(12)
+        shell.addWidget(rail)
+
+        self.desk_pages = QStackedWidget()
+        shell.addWidget(self.desk_pages, 1)
+        setup = QWidget()
+        setup_layout = QVBoxLayout(setup)
+        setup_layout.setContentsMargins(18, 12, 18, 10)
+        setup_header = QHBoxLayout()
+        title_block = QVBoxLayout()
+        title_block.addWidget(heading("Project setup", page=True))
+        title_block.addWidget(self.project_name)
+        setup_header.addLayout(title_block, 1)
+        self.desk_apply_preset = QPushButton("Apply preset…")
+        self.desk_apply_preset.clicked.connect(self._choose_and_apply_preset)
+        setup_header.addWidget(self.desk_apply_preset)
+        setup_header.addWidget(self.project_save_button)
+        setup_layout.addLayout(setup_header)
+        setup_layout.addWidget(self.workflow_tabs, 1)
+        self.desk_pages.addWidget(setup)
+        self.desk_pages.addWidget(generate_page)
+        self.desk_outputs = QStackedWidget()
+        self.desk_outputs.addWidget(output_page)
+        self.desk_pdf = PdfReview(self._open_pdf_externally)
+        self.desk_pdf.back.clicked.connect(self._show_desk_outputs)
+        self.desk_outputs.addWidget(self.desk_pdf)
+        self.desk_pages.addWidget(self.desk_outputs)
+
+        self.desk_nav = QButtonGroup(self)
+        for index, (name, icon) in enumerate((
+            ("Project setup", QStyle.SP_DirIcon),
+            ("Generate", QStyle.SP_MediaPlay),
+            ("Output files", QStyle.SP_FileIcon),
+        )):
+            button = QPushButton(name)
+            button.setObjectName("deskNav")
+            button.setCheckable(True)
+            navigation.addWidget(button)
+            self.desk_nav.addButton(button, index)
+            button.setProperty("standardIcon", int(icon))
+        self.desk_nav.button(0).setChecked(True)
+        self.desk_nav.idClicked.connect(self._show_desk_page)
+        navigation.addStretch(1)
+        navigation.addWidget(self.console_toggle)
+        navigation.addWidget(self.help_button)
+        navigation.addWidget(self.theme_selector)
+        self.desk_status = detail()
+        self.statusBar().addWidget(self.desk_status, 1)
+        self.statusBar().addPermanentWidget(self.project_save_state_indicator)
+
+    def refresh_desk_icons(self) -> None:
+        for button in self.desk_nav.buttons():
+            native = self.style().standardIcon(QStyle.StandardPixmap(button.property("standardIcon")))
+            pixmap = native.pixmap(16, 16)
+            if not pixmap.isNull():
+                painter = QPainter(pixmap)
+                painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+                painter.fillRect(pixmap.rect(), self.palette().text().color())
+                painter.end()
+                button.setIcon(QIcon(pixmap))
+
+    def _show_desk_page(self, index: int) -> None:
+        if index == 2:
+            self._show_desk_outputs()
+        self.desk_pages.setCurrentIndex(index)
+        self.desk_nav.button(index).setChecked(True)
+        self.refresh_derived_paths()
+
+    def _focus_desk_issue(self, code: str) -> None:
+        if code == "missing_project":
+            self.create_project()
+        elif code == "missing_template":
+            self._show_document_tab()
+            self.datasheet_template_combo.setFocus()
+        elif code == "invalid_technical_data_sheet":
+            self._show_document_tab()
+            self.technical_sheet_combo.setFocus()
+        elif code.startswith(("invalid_frequency", "invalid_compliance", "missing_compliance")):
+            self._show_processing_tab()
+            field = self.shared_fmin if code == "invalid_frequency_window" else self.compliance_fmin
+            field.setFocus()
+        else:
+            self._show_inputs_tab()
+            if code == "google_sheet_auth_required":
+                focus = self.google_credentials_button
+            elif code.startswith(("missing_technical", "invalid_technical", "google_sheet")):
+                focus = self.google_sheet_technical_data_button if self.technical_data_is_google_sheet() else self.select_technical_data_button
+            elif "touchstone" in code:
+                focus = self.select_s2p_button
+            else:
+                focus = self.add_ffs_button
+            focus.setFocus()
+
+    def build_desk_sources(self, add_files) -> QTableWidget:
+        self.desk_sources = table(("Enabled", "Source", "File", "Port", "Status"), 2, SourceTable(add_files))
+        self.desk_sources.setAccessibleName("Far-field and Touchstone sources")
+        self.desk_sources.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.desk_sources.setMinimumHeight(155)
+        self.desk_sources.setMaximumHeight(275)
+        self.desk_sources.itemChanged.connect(self._desk_source_checked)
+        self.desk_sources.itemSelectionChanged.connect(self._desk_source_selected)
+        return self.desk_sources
+
+    def _desk_source_checked(self, item: QTableWidgetItem) -> None:
+        if item.column() != 0 or item.row() >= self.ffs_list.count():
+            return
+        self.ffs_list.item(item.row()).setCheckState(item.checkState())
+
+    def _desk_source_selected(self) -> None:
+        rows = {index.row() for index in self.desk_sources.selectionModel().selectedRows()}
+        for index in range(self.ffs_list.count()):
+            self.ffs_list.item(index).setSelected(index in rows)
+
+    def _refresh_desk_sources(self, issues: list) -> None:
+        files = self.collect_ffs_items()
+        rows = [
+            (str(item["path"]), bool(item["enabled"]), str(item["port_label"]), self._cached_path_exists(Path(str(item["path"]))))
+            for item in files
+        ]
+        touchstone = self.selected_s2p()
+        touchstone_ready = bool(touchstone and self._cached_path_exists(Path(touchstone)))
+        signature = (rows, touchstone, touchstone_ready)
+        grid = self.desk_sources
+        with QSignalBlocker(grid):
+            if signature != self._desk_sources_signature:
+                self._desk_sources_signature = signature
+                grid.setRowCount(len(rows) + 1)
+                for index, (path, enabled, port, exists) in enumerate(rows):
+                    state = ("Ready" if exists else "File missing") if enabled else "Disabled"
+                    set_row(grid, index, ("", "Far-field", Path(path).name, port or "—", state))
+                    grid.item(index, 2).setToolTip(display_workspace_path(path))
+                    checkbox = grid.item(index, 0)
+                    checkbox.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
+                    checkbox.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
+                    grid.item(index, 4).setForeground(self.desk_state_color("ready" if exists and enabled else "warning" if enabled else ""))
+                set_row(grid, len(rows), ("—", "Touchstone", Path(touchstone).name if touchstone else "Select a file",
+                                         "—", "Ready" if touchstone_ready else "File needed"))
+                grid.item(len(rows), 0).setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                grid.item(len(rows), 4).setForeground(self.desk_state_color("ready" if touchstone_ready else "warning"))
+                grid.setFixedHeight(min(270, max(118, 39 * (len(rows) + 2))))
+            selected = {
+                index for index in range(self.ffs_list.count()) if self.ffs_list.item(index).isSelected()
+            }
+            selection = grid.selectionModel()
+            for index in range(self.ffs_list.count()):
+                command = QItemSelectionModel.Select if index in selected else QItemSelectionModel.Deselect
+                selection.select(grid.model().index(index, 0), command | QItemSelectionModel.Rows)
+        by_source = (
+            ("Far-field", ("missing_ffs",)),
+            ("Touchstone", ("missing_touchstone", "invalid_touchstone")),
+            ("Technical data", ("missing_technical", "invalid_technical", "google_sheet")),
+            ("Template", ("missing_template",)),
+        )
+        for label, (title, prefixes) in zip(self.desk_source_checks, by_source):
+            issue = next((item for item in issues if item.code.startswith(prefixes)), None)
+            label.setText(issue.message if issue else f"{title} ready")
+            label.setVisible(bool(self.active_project_slug))
+            self.desk_state_label(label, "warning" if issue else "ready")
+        technical_issue = next(
+            (issue for issue in issues if issue.code.startswith(by_source[2][1])), None
+        )
+        self.desk_technical_issue.setText(technical_issue.message if technical_issue else "")
+        self.desk_technical_issue.setVisible(technical_issue is not None)
+
+    def build_desk_generate(self, layout: QVBoxLayout) -> None:
+        layout.addWidget(heading("Generate datasheet", page=True))
+        self.desk_generate_project = detail()
+        layout.addWidget(self.desk_generate_project)
+        banner, banner_layout = panel()
+        self.desk_banner = banner
+        banner_row = QHBoxLayout()
+        banner_info = QVBoxLayout()
+        self.desk_headline = heading("Select a project")
+        self.desk_run_detail = detail()
+        banner_info.addWidget(self.desk_headline)
+        banner_info.addWidget(self.desk_run_detail)
+        banner_row.addLayout(banner_info, 1)
+        self.desk_run_action = QPushButton("New project")
+        self.desk_run_action.setObjectName("primaryButton")
+        self.desk_run_action.clicked.connect(self._desk_run_action)
+        banner_row.addWidget(self.desk_run_action)
+        banner_row.addWidget(self.btn_cancel)
+        banner_layout.addLayout(banner_row)
+        banner_layout.addWidget(self.busy)
+        layout.addWidget(banner)
+
+        steps, steps_layout = panel("Build steps")
+        self.desk_build_grid = table(("Step", "Status", "Details"), 2)
+        self.desk_build_grid.setAccessibleName("Datasheet build steps")
+        self.desk_build_grid.setSelectionMode(QAbstractItemView.NoSelection)
+        self.desk_build_grid.setRowCount(len(DATASHEET_STAGES))
+        self.desk_build_grid.setMinimumHeight(232)
+        steps_layout.addWidget(self.desk_build_grid)
+        output, output_layout = panel("Output")
+        self.desk_last_file = heading("Datasheet PDF")
+        self.desk_last_file.setWordWrap(True)
+        self.desk_last_state = detail()
+        self.desk_last_location = detail()
+        self.desk_last_open = QPushButton("Open last PDF")
+        self.desk_last_open.clicked.connect(self.review_desk_pdf)
+        self.desk_last_folder = QPushButton("Show in folder")
+        self.desk_last_folder.clicked.connect(self._open_desk_folder)
+        for widget in (self.desk_last_file, self.desk_last_state, self.desk_last_open,
+                       self.desk_last_folder, self.desk_last_location):
+            output_layout.addWidget(widget)
+        output_layout.addStretch(1)
+        layout.addWidget(BuildColumns(steps, output))
+
+        self.desk_log_button = QPushButton("Run log")
+        self.desk_log_button.setCheckable(True)
+        self._desk_log = QPlainTextEdit()
+        self._desk_log.setReadOnly(True)
+        self._desk_log.setAccessibleName("Run log")
+        self._desk_log.setMaximumBlockCount(400)
+        self._desk_log.setMaximumHeight(140)
+        self._desk_log.hide()
+        self.desk_log_button.toggled.connect(self._desk_log.setVisible)
+        log_row = QHBoxLayout()
+        log_row.addWidget(self.desk_log_button)
+        log_row.addStretch(1)
+        self.desk_regenerate = QPushButton("Regenerate PDF")
+        self.desk_regenerate.clicked.connect(lambda: self.run_desk_datasheet(force_pdf=True))
+        log_row.addWidget(self.desk_regenerate)
+        copy_log = QPushButton("Copy log")
+        copy_log.clicked.connect(self._copy_desk_log)
+        copy_log.hide()
+        self.desk_log_button.toggled.connect(copy_log.setVisible)
+        log_row.addWidget(copy_log)
+        layout.addLayout(log_row)
+        layout.addWidget(self._desk_log)
+
+    def _copy_desk_log(self) -> None:
+        QApplication.clipboard().setText(self._desk_log.toPlainText())
+
+    def _refresh_desk_generate(self, plan: dict[str, str], issues: list, active: bool) -> None:
+        has_project = bool(self.active_project_slug)
+        same_run = has_project and self._desk_run_project == self.active_project_slug
+        run_plan = self._desk_run_plan if same_run else {}
+        self.desk_generate_project.setText(
+            f"{self.active_project_name}  ·  {self.datasheet_template_combo.currentText()}" if has_project else ""
+        )
+        failed = next(
+            (key for key in reversed(DATASHEET_STAGES) if key in plan and self._stage_state(key).get("status") == "failed"),
+            "",
+        )
+        error = self._desk_start_error if same_run else ""
+        self._desk_issue_code = issues[0].code if issues else ""
+        if active:
+            title = "Generating PDF" if same_run else "Run in progress"
+            message = self.run_info.text() if self._preparing_desk_run else self._running_summary_text()
+            action, tone = "", "running"
+        elif issues:
+            title = "Setup needs attention" if has_project else "Select a project"
+            message = "\n".join(issue.message for issue in issues)
+            action, tone = ("Fix input" if has_project else "New project"), "warning"
+        elif error or failed:
+            title = f"{BUILD_LABELS[failed]} failed" if failed else "Could not start generation"
+            message = error or "Check the run log, then retry. Completed steps can be reused."
+            action, tone = "Retry failed step", "error"
+        elif not plan:
+            title, message = "Datasheet ready", "The PDF matches the current project inputs and settings."
+            action, tone = "Review PDF", "ready"
+        else:
+            title, message = "Ready to generate", f"{len(plan)} of {len(DATASHEET_STAGES)} steps will run."
+            action, tone = "Generate PDF", "running"
+        self.desk_headline.setText(title)
+        self.desk_run_detail.setText(message)
+        if self.desk_banner.property("tone") != tone:
+            self.desk_banner.setProperty("tone", tone)
+            self.desk_banner.style().unpolish(self.desk_banner)
+            self.desk_banner.style().polish(self.desk_banner)
+        self.desk_run_action.setText(action)
+        self.desk_run_action.setVisible(bool(action))
+        self.desk_regenerate.setVisible(not active and not issues and not plan and not error)
+        self.desk_status.setText(f"{title}  ·  {self.active_project_name}" if has_project else title)
+        for row, key in enumerate(DATASHEET_STAGES):
+            state = self._stage_state(key) if has_project else {}
+            status = state.get("status")
+            is_run_step = key in run_plan
+            finished = is_run_step and key in self._desk_completed_steps
+            if key == self._current_stage_key:
+                cells = "Running", self._live_stage_progress_text(key) or "Working…"
+            elif key in self._pending_stage_keys or (active and is_run_step and not finished):
+                cells = "Waiting", "Queued for this run"
+            elif finished and status == "success" and (active or key not in plan):
+                cells = "Done", "Output saved"
+            elif status == "failed" and key in plan:
+                cells = "Failed", "See run log or console"
+            elif status in {"blocked", "cancelled"} and key in plan and bool(failed or active):
+                cells = "Waiting", "The previous build stopped"
+            elif key in plan:
+                cells = ("Generate" if key == "datasheet" else "Rebuild"), plan[key]
+            elif has_project and not issues:
+                cells = ("Reused" if active or (same_run and not plan) else "Reuse"), "Output is up to date"
+            else:
+                cells = "Waiting", "Complete project setup"
+            set_row(self.desk_build_grid, row, (BUILD_LABELS[key], *cells))
+            tone_by_status = {
+                "Done": "ready", "Failed": "error", "Running": "active",
+                "Rebuild": "warning", "Generate": "active",
+            }
+            self.desk_build_grid.item(row, 1).setForeground(self.desk_state_color(tone_by_status.get(cells[0], "")))
+
+    def _desk_run_action(self) -> None:
+        if self._desk_issue_code:
+            self._focus_desk_issue(self._desk_issue_code)
+        elif self.desk_run_action.text() == "Review PDF":
+            self.review_desk_pdf()
+        else:
+            self.run_desk_datasheet(force_pdf=bool(self._desk_start_error))
+
+    def build_desk_outputs(self, layout: QVBoxLayout) -> None:
+        top = QHBoxLayout()
+        title = QVBoxLayout()
+        title.addWidget(heading("Output files", page=True))
+        self.desk_output_location = detail()
+        title.addWidget(self.desk_output_location)
+        top.addLayout(title, 1)
+        self.desk_open_folder = QPushButton("Open output folder")
+        self.desk_open_folder.clicked.connect(self._open_desk_folder)
+        top.addWidget(self.desk_open_folder)
+        layout.addLayout(top)
+        pdf, pdf_layout = panel("Datasheet PDF")
+        pdf_row = QHBoxLayout()
+        info = QVBoxLayout()
+        self.desk_output_pdf = heading("No PDF generated")
+        self.desk_output_pdf_status = detail()
+        info.addWidget(self.desk_output_pdf)
+        info.addWidget(self.desk_output_pdf_status)
+        pdf_row.addLayout(info, 1)
+        self.desk_external_pdf = QPushButton("Open externally")
+        self.desk_external_pdf.clicked.connect(self._open_pdf_externally)
+        pdf_row.addWidget(self.desk_external_pdf)
+        self.desk_review_button = QPushButton("Review PDF")
+        self.desk_review_button.setObjectName("primaryButton")
+        self.desk_review_button.clicked.connect(self.review_desk_pdf)
+        pdf_row.addWidget(self.desk_review_button)
+        pdf_layout.addLayout(pdf_row)
+        layout.addWidget(pdf)
+        other, other_layout = panel("Other generated files")
+        self.desk_file_grid = table(("Output", "File", "Status"), 1)
+        self.desk_file_grid.setAccessibleName("Generated project files")
+        self.desk_file_grid.setMinimumHeight(300)
+        self.desk_file_grid.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.desk_file_grid.cellDoubleClicked.connect(lambda row, _column: self._open_output_row(row))
+        self.desk_file_grid.itemSelectionChanged.connect(self._refresh_output_open_button)
+        other_layout.addWidget(self.desk_file_grid)
+        self.desk_open_selected = QPushButton("Open selected file")
+        self.desk_open_selected.clicked.connect(lambda: self._open_output_row(self.desk_file_grid.currentRow()))
+        other_layout.addWidget(self.desk_open_selected, 0, Qt.AlignRight)
+        layout.addWidget(other)
+
+    def _refresh_desk_outputs(self, pdf_stale: bool) -> None:
+        project = bool(self.active_project_slug)
+        path = self.deduced_datasheet_output() if project else None
+        exists = bool(path and self._cached_path_exists(path))
+        location = display_workspace_path(self.project_results_dir()) if project else ""
+        name = path.name if path else "No project selected"
+        status = ("Out of date" if pdf_stale else "Up to date") if exists else "No PDF generated"
+        self._desk_pdf_stale = pdf_stale
+        self.desk_last_file.setText(name)
+        self.desk_last_state.setText(status)
+        self.desk_last_location.setText(location)
+        self.desk_last_open.setText("Open last PDF" if pdf_stale else "Review PDF")
+        self.desk_last_open.setVisible(exists and pdf_stale)
+        self.desk_output_pdf.setText(name)
+        self.desk_output_pdf_status.setText(status)
+        tone = ("warning" if pdf_stale else "ready") if exists else ""
+        self.desk_state_label(self.desk_last_state, tone)
+        self.desk_state_label(self.desk_output_pdf_status, tone)
+        self.desk_output_location.setText(location)
+        for widget in (self.desk_review_button, self.desk_external_pdf, self.desk_last_open):
+            widget.setEnabled(exists)
+        for widget in (self.desk_last_folder, self.desk_open_folder):
+            widget.setEnabled(project)
+        self.desk_pdf.set_freshness(pdf_stale)
+        if self.desk_outputs.currentIndex() == 1 and (not exists or self.desk_pdf.path != path):
+            self._show_desk_outputs()
+        if self.desk_outputs.currentIndex() == 1 and exists:
+            self.desk_pdf.load(path)
+
+        rendered: list[tuple[str, Path, str]] = []
+        if project:
+            for key, title in (
+                ("beam", "Far-field workbook"), ("extract", "Extract workbook"),
+                ("plot", "Plot"), ("vswr", "VSWR plot"), ("compliance", "Standards compliance"),
+            ):
+                paths = self._stage_output_files(key)
+                if key == "beam":
+                    paths = paths[:2]
+                elif key == "plot":
+                    paths = [asset for asset in paths if asset.suffix.lower() == ".svg" and asset.parent == self.project_results_dir()]
+                stale = self._stage_is_stale(key)
+                for asset in paths:
+                    if self._cached_path_exists(asset):
+                        label = "NSMA ADF envelope" if asset.suffix.lower() == ".adf" else title
+                        rendered.append((label, asset, "Out of date" if stale else "Ready"))
+                if key in {"beam", "plot"}:
+                    for folder in self._stage_generated_directories(key):
+                        if folder.is_dir():
+                            rendered.append(("Export folder", folder, "Out of date" if stale else "Ready"))
+        if rendered != self._desk_output_signature:
+            self._desk_output_signature = rendered
+            self._desk_output_files = [asset for _, asset, _ in rendered]
+            self.desk_file_grid.setRowCount(len(rendered))
+            for row, (label, asset, state) in enumerate(rendered):
+                set_row(self.desk_file_grid, row, (label, asset.name, state))
+                self.desk_file_grid.item(row, 2).setForeground(self.desk_state_color("warning" if state == "Out of date" else "ready"))
+        self._refresh_output_open_button()
+
+    def _refresh_output_open_button(self) -> None:
+        row = self.desk_file_grid.currentRow()
+        self.desk_open_selected.setEnabled(0 <= row < len(self._desk_output_files) and bool(self.desk_file_grid.selectedItems()))
+
+    def _open_output_row(self, row: int) -> None:
+        if 0 <= row < len(self._desk_output_files):
+            asset = self._desk_output_files[row]
+            if asset.exists():
+                open_in_file_manager(asset)
+            else:
+                self.refresh_derived_paths()
+                self.status("That output is no longer available.")
+
+    def _open_desk_folder(self) -> None:
+        if self.active_project_slug:
+            open_in_file_manager(self.project_results_dir())
+
+    def _open_pdf_externally(self) -> None:
+        self.open_stage_output("datasheet")
+
+    def _show_desk_outputs(self) -> None:
+        self.desk_outputs.setCurrentIndex(0)
+        self.desk_pdf.clear()
+
+    def review_desk_pdf(self) -> None:
+        if not self.active_project_slug:
+            return
+        path = self.deduced_datasheet_output()
+        if not path.is_file():
+            self.refresh_derived_paths()
+            self.status("Generate the PDF first.")
+            return
+        self.desk_outputs.setCurrentIndex(1)
+        self.desk_pages.setCurrentIndex(2)
+        self.desk_nav.button(2).setChecked(True)
+        self.desk_pdf.load(path)
+        self.desk_pdf.set_freshness(self._desk_pdf_stale)
+
+    def refresh_generation_desk(self) -> None:
+        if self._desk_run_project and self._desk_run_project != self.active_project_slug:
+            self._desk_run_project = ""
+            self._desk_run_plan.clear()
+            self._desk_completed_steps.clear()
+            self._desk_start_error = ""
+            self._desk_log.clear()
+            self.desk_log_button.setChecked(False)
+        plan = self.datasheet_build_plan()
+        issues = self._run_preflight_issues(list(plan) or ["datasheet"])
+        active = self.studio_run_active()
+        self.desk_new_project.setVisible(not self.active_project_slug)
+        self.desk_apply_preset.setEnabled(bool(self.active_project_slug and self.global_presets and not active))
+        self.desk_sources.setEnabled(bool(self.active_project_slug and not active))
+        if self.active_project_slug:
+            self.desk_document_filename.setText(self.deduced_datasheet_output().name)
+            count = len(self.selected_radiation_frequencies() or [])
+            summary = (
+                f"{self.datasheet_template_combo.currentText()}\n"
+                f"{count} radiation frequencies\n"
+                f"{issues[0].message if issues else 'Ready to generate'}"
+            )
+        else:
+            self.desk_document_filename.setText("Datasheet PDF")
+            summary = "Select a project to configure the document."
+        self.desk_document_summary.setText(summary)
+        self.desk_active_preset.setText(self.project_active_preset or "No shared preset applied")
+        self._refresh_desk_sources(issues)
+        self._refresh_desk_generate(plan, issues, active)
+        self._refresh_desk_outputs(bool(plan or issues))

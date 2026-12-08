@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+from pathlib import Path
+from threading import Event
+from unittest import mock
+
+import fitz
+import pandas as pd
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+
+from studio_dirty_state_base import StudioDirtyStateBase
+from studio_run import DATASHEET_STAGES
+
+
+pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
+
+
+class GenerationDeskTests(StudioDirtyStateBase):
+    def configure_sources(self) -> Path:
+        root = Path(self.temp_dir.name)
+        paths = {kind: root / name for kind, name in (
+            ("far-field", "AT_H.ffs"), ("touchstone", "AT.s2p"), ("technical", "Technical.xlsx"),
+        )}
+        for path in paths.values():
+            path.touch()
+        self.window._add_ffs_files([str(paths["far-field"])])
+        self.window._set_touchstone(str(paths["touchstone"]))
+        self.window._set_technical_data(str(paths["technical"]))
+        return paths["technical"]
+
+    def test_build_plan_reuses_vswr_and_skips_standalone_compliance(self) -> None:
+        self.configure_sources()
+        with (
+            mock.patch.object(self.window, "_stage_output_exists", return_value=True),
+            mock.patch.object(self.window, "_stage_is_stale", side_effect=lambda key: key in {"beam", "compliance"}),
+        ):
+            plan = self.window.datasheet_build_plan()
+
+        assert list(plan) == ["beam", "extract", "plot", "datasheet"]
+        assert plan["extract"] == "Rebuild after Workbook"
+
+    def test_retry_resumes_at_failed_plot_and_finishes_pdf(self) -> None:
+        workbook = self.configure_sources()
+        self.window.deduced_beam_output().touch()
+        self.window.deduced_extract_output().touch()
+        self.window._stage_state("plot")["status"] = "failed"
+        self.window._stage_state("datasheet")["status"] = "blocked"
+        with (
+            mock.patch.object(self.window, "_stage_output_exists", return_value=True),
+            mock.patch.object(self.window, "_stage_is_stale", return_value=False),
+            mock.patch.object(self.window, "prepare_technical_data_workbook", return_value=str(workbook)),
+            mock.patch.object(self.window, "_enqueue_stage_batch") as enqueue,
+        ):
+            self.window._show_desk_page(1)
+            assert self.window.desk_run_action.text() == "Retry failed step"
+            self.window.desk_run_action.click()
+
+        assert [key for key, _args in enqueue.call_args.args[0]] == ["plot", "datasheet"]
+
+    def test_source_controls_and_selected_worksheet_persist(self) -> None:
+        workbook = self.configure_sources()
+        pd.DataFrame([["Product ID", "AT"]]).to_excel(workbook, sheet_name="Technical Data", header=False, index=False)
+        self.window.refresh_derived_paths()
+        source_row = self.window.desk_sources.item(0, 0)
+        source_row.setCheckState(Qt.Unchecked)
+        assert not self.window.selected_ffs()
+        assert not self.window.desk_sources.item(1, 0).flags() & Qt.ItemIsUserCheckable
+        index = self.window.technical_sheet_combo.findData("Technical Data")
+        self.window.technical_sheet_combo.setCurrentIndex(index)
+        self.window.technical_sheet_combo.activated.emit(index)
+        self.window.save_project_changes()
+        project = self.window.project_store.load_project(self.project.slug)
+        assert project.technical_data_sheet == "Technical Data"
+        assert project.ffs_items[0]["enabled"] is False
+        self.window._apply_project(project)
+        assert self.window._technical_data_sheet_name() == "Technical Data"
+
+    def test_pdf_review_reads_previous_pdf_and_allows_its_replacement(self) -> None:
+        target = self.window.deduced_datasheet_output()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with fitz.open() as document:
+            document.new_page().insert_text((42, 42), "Specifications")
+            document.new_page().insert_text((42, 42), "VSWR")
+            document.set_toc([[1, "Specifications", 1], [1, "VSWR", 2]])
+            document.save(target)
+        self.window.review_desk_pdf()
+        assert self.window.desk_pages.currentIndex() == 2
+        viewer = self.window.desk_pdf
+        assert viewer.pages.count() == 2
+        assert viewer.pages.item(1).text() == "VSWR"
+        viewer.next.click()
+        assert viewer.page_number.text() == "2 / 2"
+        assert not viewer.paper.pixmap().isNull()
+        replacement = target.with_name("replacement.pdf")
+        with fitz.open() as document:
+            document.new_page().insert_text((42, 42), "Updated specifications")
+            document.save(replacement)
+        replacement.replace(target)
+        self.window.refresh_derived_paths()
+        assert viewer.pages.count() == 1
+        assert viewer.freshness.text() == "Out of date"
+
+    def test_cancel_google_preparation_keeps_generation_queue_empty(self) -> None:
+        workbook = self.configure_sources()
+        self.window._set_technical_data("https://docs.google.com/spreadsheets/d/example/edit")
+        started = Event()
+        continue_download = Event()
+
+        def prepare(_url):
+            started.set()
+            if not continue_download.wait(5):
+                raise TimeoutError("Test download did not finish")
+            return str(workbook)
+
+        with (
+            mock.patch.object(self.window, "google_sheets_auth_configured", return_value=True),
+            mock.patch.object(self.window, "prepare_google_technical_data", side_effect=prepare),
+            mock.patch.object(self.window, "_enqueue_stage_batch") as enqueue,
+        ):
+            self.window.run_desk_datasheet()
+            try:
+                assert started.wait(3)
+                assert self.window._preparing_desk_run
+                assert not self.window.project_combo.isEnabled()
+                assert list(self.window._desk_run_plan) == list(DATASHEET_STAGES)
+                self.window.cancel_run()
+            finally:
+                continue_download.set()
+                for _ in range(50):
+                    if not self.window._preparing_desk_run:
+                        break
+                    QTest.qWait(20)
+            assert not self.window._preparing_desk_run
+            assert self.window.project_combo.isEnabled()
+            enqueue.assert_not_called()

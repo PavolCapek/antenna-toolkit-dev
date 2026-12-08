@@ -97,7 +97,7 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
     def test_document_tab_contains_preset_backed_author_field(self) -> None:
         tabs = [self.window.workflow_tabs.tabText(index) for index in range(self.window.workflow_tabs.count())]
 
-        self.assertEqual(tabs, ["Inputs", "Processing", "Style", "Document", "Run"])
+        self.assertEqual(tabs, ["Sources", "Document", "Processing", "Plot style"])
         self.assertGreaterEqual(self.window.datasheet_template_combo.findData("Datasheet - RFE.pdf"), 0)
         self.assertEqual(self.window.collect_preset_values()["datasheet_template"], "Datasheet - RFE.pdf")
         self.assertNotIn("datasheet_type", self.window.collect_preset_values())

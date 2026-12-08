@@ -69,12 +69,17 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
             self.assertEqual([combo.itemData(i) for i in range(combo.count() - 1)], expected_colors)
             self.assertTrue(all(not combo.itemIcon(i).isNull() for i in range(combo.count())))
 
-    def test_command_left_column_is_narrower_on_desktop_layout(self) -> None:
+    def test_generation_desk_navigation_switches_between_three_pages(self) -> None:
         self.window._compact_layout = False
         self.window._apply_layout_metrics()
 
-        self.assertEqual(self.window.command_left.maximumWidth(), 390)
-        self.assertEqual(self.window.command_panel.min_card_width, 360)
+        self.assertEqual(self.window.desk_rail.width(), 218)
+        for index, name in enumerate(("Project setup", "Generate", "Output files")):
+            button = self.window.desk_nav.button(index)
+            self.assertEqual(button.text(), name)
+            button.click()
+            self.assertTrue(button.isChecked())
+            self.assertEqual(self.window.desk_pages.currentIndex(), index)
 
     def test_configuration_changes_debounce_refresh_work(self) -> None:
         with mock.patch.object(self.window, "refresh_derived_paths") as refresh:
@@ -135,7 +140,7 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.assertEqual(self.window.theme_selector.currentText(), "Sage")
         self.assertGreaterEqual(QApplication.font().pointSizeF(), 10.0)
 
-    def test_compact_layout_collapses_secondary_command_details(self) -> None:
+    def test_run_options_stay_collapsed_at_compact_and_desktop_widths(self) -> None:
         with (
             mock.patch.object(self.window, "_screen_available_height", return_value=1200),
             mock.patch.object(self.window, "_available_window_width", return_value=1300),
@@ -144,11 +149,9 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.app.processEvents()
 
         self.assertTrue(self.window._compact_layout)
-        self.assertTrue(self.window.brand_subtitle.isHidden())
-        self.assertTrue(self.window.run_help_label.isHidden())
-        self.assertFalse(self.window.pipeline_details_toggle.isHidden())
+        self.assertEqual(self.window.desk_rail.width(), 184)
+        self.assertTrue(self.window.quick_actions_card.isHidden())
         self.assertTrue(self.window.pipeline_details.isHidden())
-        self.assertEqual(self.window.ffs_list.minimumHeight(), 140)
         self.assertGreaterEqual(QApplication.font().pointSizeF(), 10.0)
 
         with (
@@ -159,11 +162,12 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.app.processEvents()
 
         self.assertFalse(self.window._compact_layout)
-        self.assertFalse(self.window.brand_subtitle.isHidden())
-        self.assertFalse(self.window.run_help_label.isHidden())
-        self.assertTrue(self.window.pipeline_details_toggle.isHidden())
+        self.assertEqual(self.window.desk_rail.width(), 218)
+        self.assertTrue(self.window.quick_actions_card.isHidden())
+        self.window.desk_options_button.click()
+        self.window.pipeline_details_toggle.click()
+        self.assertFalse(self.window.quick_actions_card.isHidden())
         self.assertFalse(self.window.pipeline_details.isHidden())
-        self.assertEqual(self.window.ffs_list.minimumHeight(), 170)
 
     def test_stage_chip_styles_use_distinct_semantic_colors(self) -> None:
         ready_style = self.window._stage_chip_style("ready")
