@@ -19,6 +19,11 @@ This Windows PySide6 app processes CST far-field `.ffs` exports and Touchstone `
 - Project schema v8 stores the effective settings. Opening a linked legacy project snapshots its embedded or shared preset. Studio also snapshots unopened legacy projects before an explicit shared preset change can affect them. Run snapshots retain their existing format.
 - Run readiness, validation, and the Full Pipeline, stage, and needed-output actions use common preflight checks in `pipeline/preflight.py`.
 
+## Proposed datasheet UI
+
+- The design review explored three concepts. The single workspace groups source files, template and PDF output on one screen. Guided setup walks new projects through source files, document settings and generation. PDF-first review makes the last generated document the main view and explains when it is out of date.
+- The recommended starting point is the single workspace. Show blockers next to the affected input, keep **Generate PDF** visible, and schedule only the dependencies needed to produce the PDF. Keep processing, plot styling, compliance and diagnostics available under advanced controls. Show Google sign-in only when a Google Sheet is selected. The concepts are awaiting selection.
+
 ## Verification
 
 Run `python tools/test_targeted.py` for relevant checks and `python -m pytest -m export_acceptance -q` for export changes. Keep Qt workflow tests targeted and run them sequentially. Use Studio’s Run tab and console to identify the failed stage, then **Run Failed Stage** to verify a fix against the same project inputs.
