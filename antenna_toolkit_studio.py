@@ -28,8 +28,7 @@ from studio_support import (
     suggest_preset_name, normalize_preset_payload, PresetFileStore, preset_storage_dir, legacy_preset_storage_dirs,
     DEFAULT_GRID_COLOR, DEFAULT_LINE_COLORS, DEFAULT_COLOR_OPTIONS, DEFAULT_BEAMWIDTH_DB_COLORS, Persist, Proc, resolve_state_file, app_state_dir, is_url,
     open_in_file_manager, resolve_workspace_path,
-    SCRIPT_VSWR,
-    display_workspace_path, deduce_project_name, normalized_project_stem, which_python,
+    display_workspace_path, deduce_project_name, normalized_project_stem,
 )
 from project_store import (
     CURRENT_PROJECT_SCHEMA_VERSION, ProjectRecord, ProjectStore, resolve_project_path,
@@ -52,9 +51,7 @@ from pipeline.stages import (
     stage_tool_versions,
 )
 from pipeline.versions import DATASHEET_RENDER_VERSION, PLOT_ASSET_STYLE_VERSION, VSWR_ASSET_STYLE_VERSION
-from pipeline.commands import build_vswr_command
-from studio_desk import GenerationDeskMixin, detail, heading, panel as desk_panel, set_row, table
-from studio_preview import PlotStylePreview
+from studio_desk import FrequencyList, GenerationDeskMixin, detail, heading, panel as desk_panel, set_row, table
 from studio_run import StudioRunMixin
 from studio_runtime import (
     FULL_PIPELINE_STAGE_KEYS,
@@ -64,7 +61,6 @@ from studio_runtime import (
     STAGE_SNAPSHOT_SCHEMA_VERSION,
     clean_run_state,
     extract_google_sheet_id,
-    format_timestamp,
     google_sheet_export_url,
     is_google_sheet_url,
 )
@@ -902,6 +898,8 @@ class StudioColorSelector(QWidget):
 
         self.combo = NoWheelComboBox()
         self.combo.setIconSize(QSize(18, 18))
+        self.combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo.setMinimumContentsLength(12)
         self.setFocusProxy(self.combo)
         for name, value in self.presets:
             color = self._normalize(value, default)
@@ -919,9 +917,8 @@ class StudioColorSelector(QWidget):
         self.swatch.setFixedSize(18, 18)
         self.swatch.setFrameShape(QFrame.StyledPanel)
 
-        self.pick = QPushButton()
+        self.pick = QPushButton("Custom…")
         self.pick.setObjectName("ghostButton")
-        self.pick.setFixedWidth(90)
         self.pick.clicked.connect(self.pick_color)
 
         lay.addWidget(self.prev_btn)
@@ -960,7 +957,7 @@ class StudioColorSelector(QWidget):
         self.combo.setItemText(custom_index, f"Custom ({color.upper()})")
         self.combo.setCurrentIndex(match_index if match_index >= 0 else self.combo.count() - 1)
         self.combo.blockSignals(False)
-        self.pick.setText(color.upper())
+        self.pick.setToolTip(f"Choose a custom color. Current color {color.upper()}.")
         self.swatch.setStyleSheet(f"background:{color}; border:1px solid #6f7a81; border-radius:3px;")
         if persist:
             self.store.set(self.key, color)
@@ -1117,8 +1114,8 @@ class HelpWindow(QWidget):
         run_card = Card("When to run", "Flow")
         run_note = QLabel(
             "Generate PDF runs the necessary steps and reuses current outputs.\n"
-            "Run Full Pipeline or run an individual stage from Other run options.\n"
-            "Open Run log to investigate a failure, then retry from Generate."
+            "Run Full Pipeline or an individual stage from Project actions.\n"
+            "Use Show Console to inspect errors, then retry from Generate."
         )
         run_note.setWordWrap(True)
         run_note.setObjectName("helper")
@@ -1161,7 +1158,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._loading_project = False
         self._applying_preset_values = False
         self._suppress_ffs_item_change = False
-        self._suppress_radiation_frequency_change = False
         self._project_radiation_frequencies: list[float] | None = None
         self._ffs_frequency_cache: dict[str, tuple[int, int, list[float]]] = {}
         self._refresh_cache: dict[str, object] = {}
@@ -1234,130 +1230,16 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.console_toggle.setToolTip("Show or hide the separate output console window.")
         self.help_button.setToolTip("Show or hide the separate help window.")
         self.theme_selector.setToolTip("Choose a studio theme.")
-        quick_actions = Card("Other run options")
-        self.quick_actions_card = quick_actions
-        quick_actions.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        run_help = QLabel("Use these controls for a full rebuild, individual stages, or output cleanup.")
-        run_help.setObjectName("helper")
-        run_help.setWordWrap(True)
-        self.run_help_label = run_help
-        quick_actions.body.addWidget(run_help)
-        self.btn_full = QPushButton("Run Full Pipeline")
-        self.btn_full.clicked.connect(self.run_full)
-        self.btn_run_needed = QPushButton("Run Needed Only")
-        self.btn_run_needed.setObjectName("ghostButton")
-        self.btn_run_needed.clicked.connect(self.run_needed_outputs)
-        self.btn_clear_outputs = QPushButton("Clear Generated Files")
-        self.btn_clear_outputs.setObjectName("ghostButton")
-        self.btn_clear_outputs.clicked.connect(self.delete_all_outputs)
         self.btn_cancel = QPushButton("Cancel Run")
         self.btn_cancel.setObjectName("ghostButton")
         self.btn_cancel.clicked.connect(self.cancel_run)
-        self.btn_full.setToolTip("Run workbook generation, extract generation, plot generation, datasheet generation, and VSWR generation in sequence.")
-        self.btn_run_needed.setToolTip("Run only the currently failed stage, or the outputs marked stale.")
-        self.btn_clear_outputs.setToolTip("Delete generated output files for the active project while keeping the project file and settings.")
-        self.btn_cancel.setToolTip("Stop the current run and clear any queued stages.")
-        self.hero_actions = ResponsiveButtonPanel(max_columns=3, min_button_width=150)
-        self.hero_actions.set_buttons([
-            self.btn_full,
-            self.btn_run_needed,
-            self.btn_clear_outputs,
-        ])
-        quick_actions.body.addWidget(self.hero_actions)
-        self.run_info = QLabel("Idle")
-        self.run_info.setObjectName("runInfo")
-        self.run_info.setWordWrap(True)
-        self.pipeline_details_toggle = QPushButton("Show individual stages")
-        self.pipeline_details_toggle.setObjectName("ghostButton")
-        self.pipeline_details_toggle.setCheckable(True)
-        self.pipeline_details_toggle.clicked.connect(self._on_pipeline_details_toggled)
+        self.btn_cancel.setToolTip("Stop the current run and clear queued stages.")
+        self.btn_cancel.hide()
+        self.run_info = detail("Idle")
         self.busy = QProgressBar()
-        self.busy.setVisible(False)
+        self.busy.hide()
         self.busy.setRange(0, 0)
         self.busy.setTextVisible(False)
-        quick_actions.body.addWidget(self.pipeline_details_toggle)
-        self.pipeline_details = QWidget()
-        self.pipeline_details_layout = QVBoxLayout(self.pipeline_details)
-        self.pipeline_details_layout.setContentsMargins(0, 0, 0, 0)
-        self.pipeline_details_layout.setSpacing(8)
-        self.stage_status_labels: dict[str, QLabel] = {}
-        self.stage_timestamp_labels: dict[str, QLabel] = {}
-        self.stage_chip_labels: dict[str, QLabel] = {}
-        self.stage_open_buttons: dict[str, QPushButton] = {}
-        self.stage_rerun_buttons: dict[str, QPushButton] = {}
-        self.stage_more_buttons: dict[str, QPushButton] = {}
-        self.stage_reveal_actions: dict[str, object] = {}
-        self.stage_delete_actions: dict[str, object] = {}
-        self.stage_rows = QWidget()
-        self.stage_rows_layout = QVBoxLayout(self.stage_rows)
-        self.stage_rows_layout.setContentsMargins(0, 0, 0, 0)
-        self.stage_rows_layout.setSpacing(0)
-        for index, (stage_key, stage_label) in enumerate(STAGE_DEFINITIONS):
-            if index:
-                divider = QFrame()
-                divider.setFrameShape(QFrame.HLine)
-                divider.setFrameShadow(QFrame.Plain)
-                divider.setObjectName("stageDivider")
-                self.stage_rows_layout.addWidget(divider)
-            row = QFrame()
-            row.setObjectName("stageRow")
-            row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(0, 10, 0, 10)
-            row_layout.setSpacing(10)
-            info = QWidget()
-            info_layout = QVBoxLayout(info)
-            info_layout.setContentsMargins(0, 0, 0, 0)
-            info_layout.setSpacing(2)
-            name_label = QLabel(stage_label)
-            name_label.setObjectName("stageTitle")
-            status_label = QLabel("Waiting for the first run.")
-            status_label.setObjectName("stageStatus")
-            status_label.setWordWrap(True)
-            status_label.setTextFormat(Qt.TextFormat.PlainText)
-            timestamp_label = QLabel("Generated: not yet")
-            timestamp_label.setObjectName("helper")
-            timestamp_label.setWordWrap(True)
-            info_layout.addWidget(name_label)
-            info_layout.addWidget(status_label)
-            info_layout.addWidget(timestamp_label)
-            row_layout.addWidget(info, 1)
-            chip_label = QLabel("Waiting")
-            chip_label.setObjectName("stageChip")
-            chip_label.setAlignment(Qt.AlignCenter)
-            row_layout.addWidget(chip_label, 0, Qt.AlignVCenter)
-            actions = QWidget()
-            actions_layout = QHBoxLayout(actions)
-            actions_layout.setContentsMargins(0, 0, 0, 0)
-            actions_layout.setSpacing(8)
-            open_button = QPushButton("Open")
-            open_button.setToolTip(f"Open the {stage_label.lower()} output.")
-            open_button.clicked.connect(lambda _checked=False, key=stage_key: self.open_stage_output(key))
-            rerun_button = QPushButton("Rerun")
-            rerun_button.setToolTip(f"Run the {stage_label.lower()} stage again.")
-            rerun_button.clicked.connect(lambda _checked=False, key=stage_key: self.rerun_stage(key))
-            more_button = QPushButton("More")
-            more_button.setToolTip(f"More actions for the {stage_label.lower()} output.")
-            more_menu = QMenu(more_button)
-            reveal_action = more_menu.addAction("Reveal in folder", lambda key=stage_key: self.reveal_stage_output(key))
-            delete_action = more_menu.addAction("Delete output", lambda key=stage_key: self.delete_stage_output(key))
-            more_button.setMenu(more_menu)
-            actions_layout.addWidget(open_button)
-            actions_layout.addWidget(rerun_button)
-            actions_layout.addWidget(more_button)
-            row_layout.addWidget(actions, 0, Qt.AlignVCenter)
-            self.stage_rows_layout.addWidget(row)
-            self.stage_status_labels[stage_key] = status_label
-            self.stage_timestamp_labels[stage_key] = timestamp_label
-            self.stage_chip_labels[stage_key] = chip_label
-            self.stage_open_buttons[stage_key] = open_button
-            self.stage_rerun_buttons[stage_key] = rerun_button
-            self.stage_more_buttons[stage_key] = more_button
-            self.stage_reveal_actions[stage_key] = reveal_action
-            self.stage_delete_actions[stage_key] = delete_action
-        self.pipeline_details_layout.addWidget(self.stage_rows)
-        quick_actions.body.addWidget(self.pipeline_details)
-        self.btn_cancel.hide()
         self.project_combo = QComboBox()
         self.project_combo.currentIndexChanged.connect(self.on_project_selected)
         self.project_combo.setToolTip("Select the active project.")
@@ -1375,8 +1257,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.project_duplicate_action = self.project_more_menu.addAction("Duplicate project", self.duplicate_project)
         self.project_delete_action = self.project_more_menu.addAction("Delete project", self.delete_project)
         self.project_more_menu.addSeparator()
+        self.project_run_full_action = self.project_more_menu.addAction("Run Full Pipeline", self.run_full)
         self.project_run_menu = self.project_more_menu.addMenu("Run stage")
         self.project_run_beam_action = self.project_run_menu.addAction("Workbook only", self.run_beam)
+        self.project_run_compliance_action = self.project_run_menu.addAction("Compliance only", self.run_compliance)
         self.project_run_extract_action = self.project_run_menu.addAction("Extract data", self.run_extract)
         self.project_run_datasheet_action = self.project_run_menu.addAction("Datasheet only", self.run_datasheet)
         self.project_run_plot_action = self.project_run_menu.addAction("Plots only", self.run_plot)
@@ -1389,81 +1273,29 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.project_export_action = self.project_more_menu.addAction("Export bundle", self.export_project_bundle)
         self.project_more_menu.addSeparator()
         self.project_delete_outputs_action = self.project_more_menu.addAction("Clear generated files", self.delete_all_outputs)
+        stage_cleanup = self.project_more_menu.addMenu("Clear stage outputs")
+        self.project_stage_cleanup_actions = {
+            key: stage_cleanup.addAction(label, lambda key=key: self.delete_stage_output(key))
+            for key, label in STAGE_DEFINITIONS
+        }
         self.project_open_folder_action = self.project_more_menu.addAction("Open project folder", lambda: open_in_file_manager(self.project_results_dir()))
         self.project_more_button.setMenu(self.project_more_menu)
         self.project_name = detail("No project selected")
         self.project_save_state_indicator = HoverDiffIndicator("No project selected")
         self.project_save_state_indicator.setObjectName("saveStateIndicator")
 
-        readiness_card = Card("Run readiness", "Status")
-        self.readiness_card = readiness_card
-        readiness_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        self.readiness_summary = QLabel("Create a project to start tracking run readiness.")
-        self.readiness_summary.setObjectName("helper")
-        self.readiness_summary.setWordWrap(True)
-        self.readiness_summary.setTextFormat(Qt.TextFormat.PlainText)
-        readiness_card.body.addWidget(self.readiness_summary)
-        readiness_panel = ResponsiveCardPanel(max_columns=4, min_card_width=170)
-        self.readiness_panel = readiness_panel
-        readiness_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        self.readiness_badges: dict[str, QLabel] = {}
-        readiness_tiles: list[QWidget] = []
-        for key, title in (
-            ("project", "Project"),
-            ("inputs", "Far-field"),
-            ("touchstone", "Touchstone"),
-            ("outputs", "Outputs"),
-        ):
-            tile = QWidget()
-            tile_lay = QVBoxLayout(tile)
-            tile_lay.setContentsMargins(0, 0, 0, 0)
-            tile_lay.setSpacing(4)
-            tile_title = QLabel(title)
-            tile_title.setObjectName("helper")
-            tile_value = QLabel("Waiting")
-            tile_value.setObjectName("summaryBadge")
-            self.readiness_badges[key] = tile_value
-            tile_lay.addWidget(tile_title)
-            tile_lay.addWidget(tile_value)
-            readiness_tiles.append(tile)
-        readiness_panel.set_cards(readiness_tiles)
-        readiness_card.body.addWidget(readiness_panel)
-        readiness_action_row = QHBoxLayout()
-        readiness_action_row.setContentsMargins(0, 0, 0, 0)
-        readiness_action_row.setSpacing(10)
-        self.readiness_action = QPushButton("Create project")
-        self.readiness_action.setObjectName("primaryButton")
-        self.readiness_action.setMinimumWidth(180)
-        self.btn_validate = QPushButton("Validate Project")
-        self.btn_validate.setObjectName("ghostButton")
-        self.btn_validate.clicked.connect(self.validate_project)
-        self.btn_validate.setToolTip("Dry run stage validation and show a readiness report without running scripts.")
-        readiness_action_row.addWidget(self.readiness_action, 0, Qt.AlignLeft)
-        readiness_action_row.addWidget(self.btn_validate, 0, Qt.AlignLeft)
-        readiness_action_row.addStretch(1)
-        readiness_card.body.addLayout(readiness_action_row)
         self.workflow_tabs = QTabWidget()
         self.workflow_tabs.setObjectName("workflowTabs")
         self.workflow_tabs.setDocumentMode(True)
         self.workflow_tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.workflow_tabs.currentChanged.connect(self.on_tab_changed)
         run_scroll, _run_page, run_lay = self._make_scroll_page()
         inputs_scroll, _inputs_page, inputs_lay = self._make_scroll_page()
         processing_scroll, _processing_page, processing_lay = self._make_scroll_page()
+        ranges_scroll, _ranges_page, ranges_lay = self._make_scroll_page()
         style_scroll, _style_page, style_lay = self._make_scroll_page()
         document_scroll, _document_page, document_lay = self._make_scroll_page()
         output_scroll, _output_page, output_lay = self._make_scroll_page()
         self.build_desk_generate(run_lay)
-        self.desk_options_button = QPushButton("Other run options")
-        self.desk_options_button.setCheckable(True)
-        self.desk_options_button.toggled.connect(quick_actions.setVisible)
-        self.desk_options_button.toggled.connect(readiness_card.setVisible)
-        run_lay.addWidget(self.desk_options_button, 0, Qt.AlignLeft)
-        run_lay.addWidget(quick_actions)
-        run_lay.addWidget(readiness_card)
-        quick_actions.hide()
-        readiness_card.hide()
-        self._set_pipeline_details_visible(False)
         run_lay.addStretch(1)
         self.build_desk_outputs(output_lay)
         output_lay.addStretch(1)
@@ -1507,7 +1339,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.preset_actions = preset_actions
         preset_actions.set_buttons([self.preset_new_button, self.preset_more_button])
         preset_card.body.addWidget(preset_actions)
-        ffs_card = Card("Source files")
+        ffs_card = Card("Far-field files")
         self.ffs_card = ffs_card
         ffs_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         helper = QLabel("Drop CST far-field files here, or add them with the file picker.")
@@ -1552,16 +1384,24 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         radiation_card = Card("Radiation pattern frequencies", "Datasheet")
         self.radiation_frequency_card = radiation_card
         radiation_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        radiation_help = QLabel("Choose which available far-field frequencies are included in datasheet radiation pattern sections.")
+        radiation_help = QLabel("Click a frequency to move it to the other list.")
         radiation_help.setWordWrap(True)
         radiation_help.setObjectName("helper")
         radiation_card.body.addWidget(radiation_help)
-        self.radiation_frequency_list = QListWidget()
-        self.radiation_frequency_list.setMinimumHeight(165)
-        self.radiation_frequency_list.setMaximumHeight(268)
-        self.radiation_frequency_list.setToolTip("Checked frequencies are placed into the datasheet radiation pattern section for this project.")
-        self.radiation_frequency_list.itemChanged.connect(self.on_radiation_frequency_item_changed)
-        radiation_card.body.addWidget(self.radiation_frequency_list, 1)
+        frequencies_row = QHBoxLayout()
+        self.radiation_unselected = FrequencyList("Unselected frequencies")
+        self.radiation_selected = FrequencyList("Selected frequencies")
+        for label, frequencies in (
+            ("Unselected", self.radiation_unselected), ("Selected", self.radiation_selected),
+        ):
+            column = QVBoxLayout()
+            column.addWidget(heading(label))
+            column.addWidget(frequencies)
+            frequencies.transfer.connect(
+                lambda value, side=frequencies: self._transfer_radiation_frequency(value, side)
+            )
+            frequencies_row.addLayout(column, 1)
+        radiation_card.body.addLayout(frequencies_row)
         self.radiation_frequency_state_label = QLabel("Add far-field files to populate available frequencies.")
         self.radiation_frequency_state_label.setObjectName("helper")
         self.radiation_frequency_state_label.setWordWrap(True)
@@ -1574,28 +1414,28 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         radiation_actions.set_buttons([self.radiation_defaults_button, self.radiation_select_all_button, self.radiation_clear_button])
         radiation_card.body.addWidget(radiation_actions)
 
+        touchstone_card = Card("Touchstone file")
         self.s2p_field = QLineEdit("")
+        self.s2p_field.setPlaceholderText("Select a .s1p or .s2p file")
         self.s2p_field.setReadOnly(True)
         self.s2p_field.setToolTip("Detected or manually selected Touchstone file used for the VSWR plot (.s1p or .s2p).")
-        ffs_card.body.addWidget(self.s2p_field)
-        self.s2p_field.hide()
+        touchstone_card.body.addWidget(self.s2p_field)
+        self.desk_touchstone_state = detail()
+        touchstone_card.body.addWidget(self.desk_touchstone_state)
         self.select_s2p_button = QPushButton("Change Touchstone…"); self.select_s2p_button.clicked.connect(self.browse_s2p)
         self.select_s2p_button.setToolTip("Choose the Touchstone file to use for VSWR.")
-        self.s2p_actions = QToolButton()
-        self.s2p_actions.setText("Touchstone actions")
-        self.s2p_actions.setPopupMode(QToolButton.InstantPopup)
-        s2p_menu = QMenu(self.s2p_actions)
-        self.clear_s2p_action = s2p_menu.addAction("Clear Touchstone", self.clear_s2p)
-        self.open_s2p_action = s2p_menu.addAction(
-            "Open Touchstone", lambda: open_in_file_manager(resolve_workspace_path(self.s2p_field.text())),
+        self.clear_s2p_action = QPushButton("Clear")
+        self.clear_s2p_action.clicked.connect(self.clear_s2p)
+        self.open_s2p_action = QPushButton("Open")
+        self.open_s2p_action.clicked.connect(
+            lambda: open_in_file_manager(resolve_workspace_path(self.s2p_field.text()))
         )
-        self.s2p_actions.setMenu(s2p_menu)
-        source_actions = QHBoxLayout()
-        source_actions.addWidget(self.ffs_actions)
-        source_actions.addStretch(1)
-        source_actions.addWidget(self.select_s2p_button)
-        source_actions.addWidget(self.s2p_actions)
-        ffs_card.body.addLayout(source_actions)
+        touchstone_actions = QHBoxLayout()
+        for button in (self.select_s2p_button, self.open_s2p_action, self.clear_s2p_action):
+            touchstone_actions.addWidget(button)
+        touchstone_actions.addStretch(1)
+        touchstone_card.body.addLayout(touchstone_actions)
+        ffs_card.body.addWidget(self.ffs_actions, 0, Qt.AlignLeft)
 
         technical_data_card = Card("Technical data")
         technical_data_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -1640,6 +1480,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         inputs_left_layout.setContentsMargins(0, 0, 0, 0)
         inputs_left_layout.setSpacing(12)
         inputs_left_layout.addWidget(ffs_card)
+        inputs_left_layout.addWidget(touchstone_card)
         inputs_left_layout.addWidget(technical_data_card)
         inputs_panel = ResponsiveInputsPanel(main_min_width=520, side_width=400)
         self.inputs_panel = inputs_panel
@@ -1766,12 +1607,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             StepperField(self.compliance_sector_center),
             "Centre of the antenna's declared operating frequency range in GHz. Use 0 to derive it from the midpoint of the compliance frequency window; both frequency bounds must then be set.",
         )
-        sector_toggle = QPushButton("Sector and angle settings")
-        sector_toggle.setCheckable(True)
-        sector_toggle.toggled.connect(sector_fields.setVisible)
-        compliance_card.body.addWidget(sector_toggle)
+        compliance_card.body.addWidget(heading("Sector and angle"))
         compliance_card.body.addWidget(sector_fields)
-        sector_fields.hide()
 
         frequency_card = Card("Shared frequency window", "Frequency")
         frequency_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -1892,7 +1729,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             add_form_row(beam_colors_form, threshold, field, f"Trace color for the {threshold} beamwidth plots.")
         beam_colors.body.addLayout(beam_colors_form)
 
-        polar_color_card = Card("Polar plot colors")
+        polar_color_card = Card("Polar traces")
         polar_color_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         polar_color_card.setMinimumWidth(320)
         polar_color_form = QFormLayout()
@@ -1900,7 +1737,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         polar_color_form.setHorizontalSpacing(10)
         polar_color_form.setVerticalSpacing(8)
         polar_color_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        polar_color_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        polar_color_form.setRowWrapPolicy(QFormLayout.WrapAllRows)
         add_form_row(polar_color_form, "Azimuth line 1", self.polar_azimuth_line1, "Color and style for the first azimuth polar trace.")
         add_form_row(polar_color_form, "Azimuth line 2", self.polar_azimuth_line2, "Color and style for the second azimuth polar trace.")
         add_form_row(polar_color_form, "Elevation line 1", self.polar_elevation_line1, "Color and style for the first elevation polar trace.")
@@ -1992,58 +1829,34 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         processing_panel.set_cards([frequency_card, compliance_card, workbook_card])
         self.ranges_panel = ResponsiveCardPanel(max_columns=2, min_card_width=320)
         self.ranges_panel.set_cards([gain_range_card, beamwidth_range_card, efficiency_range_card, vswr_range_card])
-        ranges_toggle = QPushButton("Plot axis ranges")
-        ranges_toggle.setCheckable(True)
-        ranges_toggle.toggled.connect(self.ranges_panel.setVisible)
-        self.ranges_panel.hide()
         processing_lay.addWidget(processing_panel)
-        processing_lay.addWidget(ranges_toggle)
-        processing_lay.addWidget(self.ranges_panel)
         processing_lay.addStretch(1)
+        ranges_lay.addWidget(self.ranges_panel)
+        ranges_lay.addStretch(1)
 
-        colors_panel = ResponsiveCardPanel(max_columns=1, min_card_width=300)
-        self.colors_panel = colors_panel
-        colors_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        colors_panel.set_cards([plot_color_card, legend_card])
-        preview_card, preview_layout = desk_panel("Plot preview")
-        self.plot_preview = PlotStylePreview(self._desk_vswr_preview_command, self._desk_existing_plot)
-        preview_layout.addWidget(self.plot_preview, 1)
-        trace_group = QTabWidget()
-        trace_group.setDocumentMode(True)
-        trace_group.addTab(colors_panel, "Cartesian")
-        trace_group.addTab(polar_color_card, "Polar")
-        trace_group.currentChanged.connect(lambda index: self.plot_preview.choice.setCurrentIndex(2 if index else 0))
-        style_columns = ResponsiveInputsPanel(main_min_width=330, side_width=480)
-        style_columns.set_cards(trace_group, preview_card)
-        style_lay.addWidget(style_columns)
-        self.plot_preview_timer = QTimer(self)
-        self.plot_preview_timer.setSingleShot(True)
-        self.plot_preview_timer.setInterval(240)
-        self.plot_preview_timer.timeout.connect(self._refresh_visible_plot_preview)
-        advanced_style = ResponsiveCardPanel(max_columns=2, min_card_width=300)
-        advanced_style.set_cards([cartesian_metrics_card, polar_metrics_card])
-        beam_colors_toggle = QPushButton("Beamwidth colors")
-        beam_colors_toggle.setCheckable(True)
-        beam_colors_toggle.toggled.connect(beam_colors.setVisible)
-        beam_colors.hide()
-        style_lay.addWidget(beam_colors_toggle)
-        style_lay.addWidget(beam_colors)
-        advanced_style_toggle = QPushButton("Figure size and fonts")
-        advanced_style_toggle.setCheckable(True)
-        advanced_style_toggle.toggled.connect(advanced_style.setVisible)
-        advanced_style.hide()
-        style_lay.addWidget(advanced_style_toggle)
-        style_lay.addWidget(advanced_style)
+        self.colors_panel = ResponsiveCardPanel(max_columns=2, min_card_width=430)
+        style_columns = []
+        for cards in ((plot_color_card, cartesian_metrics_card, legend_card),
+                      (polar_color_card, polar_metrics_card, beam_colors)):
+            column = QWidget()
+            column_layout = QVBoxLayout(column)
+            column_layout.setContentsMargins(0, 0, 0, 0)
+            for card in cards:
+                column_layout.addWidget(card)
+            column_layout.addStretch(1)
+            style_columns.append(column)
+        self.colors_panel.set_cards(style_columns)
+        style_lay.addWidget(self.colors_panel)
         reset_style = QPushButton("Reset plot style")
         reset_style.clicked.connect(self._reset_desk_plot_style)
         style_lay.addWidget(reset_style, 0, Qt.AlignLeft)
+        style_lay.addStretch(1)
         for selector in (*plot_color_card.findChildren(StudioColorSelector),
                          *polar_color_card.findChildren(StudioColorSelector),
                          *beam_colors.findChildren(StudioColorSelector)):
             selector.prev_btn.hide()
             selector.next_btn.hide()
             selector.swatch.hide()
-        style_lay.addStretch(1)
 
         document_form = QWidget()
         document_form_layout = QVBoxLayout(document_form)
@@ -2070,6 +1883,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.workflow_tabs.addTab(inputs_scroll, "Sources")
         self.workflow_tabs.addTab(document_scroll, "Document")
         self.workflow_tabs.addTab(processing_scroll, "Processing")
+        self.workflow_tabs.addTab(ranges_scroll, "Y-Axis Ranges")
         self.workflow_tabs.addTab(style_scroll, "Plot style")
         self.build_desk_shell(root_lay, run_scroll, output_scroll)
         self.setCentralWidget(root)
@@ -2085,9 +1899,18 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._sync_theme_selector()
         self._sync_console_toggle()
         self._sync_help_toggle()
-        restore_index = int(self.store.get("desk_setup_tab", 0))
-        self.workflow_tabs.setCurrentIndex(max(0, min(restore_index, self.workflow_tabs.count() - 1)))
-        self.on_tab_changed(self.workflow_tabs.currentIndex())
+        tab_name = self.store.get("desk_setup_tab_name")
+        if not tab_name:
+            legacy = ("Sources", "Document", "Processing", "Plot style")
+            index = self.store.get("desk_setup_tab", 0)
+            tab_name = legacy[index] if isinstance(index, int) and 0 <= index < len(legacy) else "Sources"
+        restore_index = next(
+            (index for index in range(self.workflow_tabs.count()) if self.workflow_tabs.tabText(index) == tab_name),
+            0,
+        )
+        self.workflow_tabs.setCurrentIndex(restore_index)
+        self.workflow_tabs.currentChanged.connect(self.on_tab_changed)
+        self.on_tab_changed(restore_index)
 
     def _make_scroll_page(self) -> tuple[QScrollArea, QWidget, QVBoxLayout]:
         content = QWidget()
@@ -2175,21 +1998,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._mark_project_dirty()
         self.refresh_radiation_frequency_list()
 
-    def _set_readiness_action(self, text: str, callback, enabled: bool = True, tooltip: str = "") -> None:
-        previous = getattr(self, "_readiness_action_callback", None)
-        if previous is not None:
-            try:
-                self.readiness_action.clicked.disconnect(previous)
-            except TypeError:
-                pass
-        self._readiness_action_callback = callback if enabled else None
-        if enabled and callback is not None:
-            self.readiness_action.clicked.connect(callback)
-        self.readiness_action.setText(text)
-        self.readiness_action.setEnabled(enabled)
-        self.readiness_action.setToolTip(tooltip or text)
-        self.readiness_action.setVisible(text != "Run Full Pipeline")
-
     def _update_google_credentials_button_state(self) -> None:
         ready = self.google_sheets_auth_configured()
         if ready:
@@ -2270,28 +2078,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._technical_sheet_override = str(self.technical_sheet_combo.itemData(index) or "")
         self._mark_project_dirty()
 
-    def _desk_vswr_preview_command(self, output: Path) -> list[str]:
-        source = self.selected_s2p()
-        if not source or not Path(source).is_file() or not self._frequency_window_is_valid():
-            return []
-        return build_vswr_command(
-            python_executable=which_python(),
-            script_path=SCRIPT_VSWR,
-            touchstone_path=source,
-            output_path=output,
-            settings=self.current_preset_settings(),
-        )
-
-    def _desk_existing_plot(self, index: int) -> Path | None:
-        paths = self._stage_output_files("plot") if self.active_project_slug else []
-        if index == 1:
-            return next((path for path in paths if path.name.endswith("-gain.svg") and path.is_file()), None)
-        return next((path for path in paths if path.parent.name == "polar_combined" and path.suffix == ".svg"), None)
-
-    def _refresh_visible_plot_preview(self) -> None:
-        if self.plot_preview.isVisible() and not self.studio_run_active():
-            self.plot_preview.refresh()
-
     def _reset_desk_plot_style(self) -> None:
         if not self.active_project_slug:
             return
@@ -2305,11 +2091,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._mark_project_dirty()
 
     def on_tab_changed(self, index: int) -> None:
-        if index < 0:
-            return
-        self.store.set("desk_setup_tab", index)
-        if self.workflow_tabs.tabText(index) == "Plot style":
-            self.plot_preview_timer.start()
+        if index >= 0 and not self._loading_project:
+            self.store.set("desk_setup_tab_name", self.workflow_tabs.tabText(index))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -2399,7 +2182,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.rings.setText("0,-7.5,-15,-22.5,-30")
         self.angle_step.setValue(30)
         self.clip_db.setValue(-30.0)
-        self.workflow_tabs.setCurrentIndex(0)
         self.refresh_preset_list(select_name="")
         self.project_combo.blockSignals(True)
         self.project_combo.setCurrentIndex(0)
@@ -2673,13 +2455,11 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
                 "card_body_spacing": 7,
                 "panel_gap": 10,
                 "button_gap": 6,
-                "readiness_panel_min_card_width": 150,
                 "inputs_main_min_width": 460,
                 "inputs_side_width": 360,
                 "processing_panel_min_card_width": 300,
                 "ranges_panel_min_card_width": 300,
-                "colors_panel_min_card_width": 300,
-                "hero_min_button_width": 132,
+                "colors_panel_min_card_width": 420,
                 "run_info_size": 10.25,
                 "card_title_size": 13,
                 "eyebrow_size": 9,
@@ -2705,13 +2485,11 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             "card_body_spacing": 10,
             "panel_gap": 14,
             "button_gap": 10,
-            "readiness_panel_min_card_width": 170,
             "inputs_main_min_width": 520,
             "inputs_side_width": 400,
             "processing_panel_min_card_width": 320,
             "ranges_panel_min_card_width": 320,
-            "colors_panel_min_card_width": 320,
-            "hero_min_button_width": 150,
+            "colors_panel_min_card_width": 430,
             "run_info_size": 11.5,
             "card_title_size": 15,
             "eyebrow_size": 9.5,
@@ -2729,14 +2507,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             "pill_padding": (8, 11),
         }
 
-    def _set_pipeline_details_visible(self, visible: bool) -> None:
-        self.pipeline_details.setVisible(visible)
-        self.pipeline_details_toggle.setChecked(visible)
-        self.pipeline_details_toggle.setText("Hide individual stages" if visible else "Show individual stages")
-
-    def _on_pipeline_details_toggled(self, checked: bool) -> None:
-        self._set_pipeline_details_visible(checked)
-
     def _apply_layout_metrics(self) -> None:
         metrics = self._layout_metrics()
         for layout in self._scroll_page_layouts:
@@ -2752,7 +2522,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             card.body.setSpacing(int(metrics["card_body_spacing"]))
         panel_gap = int(metrics["panel_gap"])
         for panel, min_width in (
-            (self.readiness_panel, int(metrics["readiness_panel_min_card_width"])),
             (self.processing_panel, int(metrics["processing_panel_min_card_width"])),
             (self.ranges_panel, int(metrics["ranges_panel_min_card_width"])),
             (self.colors_panel, int(metrics["colors_panel_min_card_width"])),
@@ -2766,16 +2535,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.inputs_panel.grid.setHorizontalSpacing(panel_gap)
         self.inputs_panel.grid.setVerticalSpacing(panel_gap)
         self.inputs_panel.refresh_layout(force=True)
-        button_gap = int(metrics["button_gap"])
-        for panel, min_width in (
-            (self.hero_actions, int(metrics["hero_min_button_width"])),
-        ):
-            panel.min_button_width = min_width
-            panel.grid.setHorizontalSpacing(button_gap)
-            panel.grid.setVerticalSpacing(button_gap)
-            panel.refresh_layout(force=True)
-        self.pipeline_details_layout.setSpacing(int(metrics["card_body_spacing"]))
         self.desk_rail.setFixedWidth(184 if self._compact_layout else 218)
+        height = 190 if self._compact_layout else 245
+        self.radiation_unselected.setMinimumHeight(height)
+        self.radiation_selected.setMinimumHeight(height)
 
     def _update_layout_mode(self, force: bool = False) -> None:
         compact = self._should_use_compact_layout()
@@ -2816,12 +2579,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
                 #card { background: %(card_bg)s; border: 1px solid %(card_border)s; border-radius: %(card_radius)spx; }
                 #cardTitle { color: %(title_color)s; font-size: %(card_title_size)gpt; font-weight: 700; }
                 #eyebrow { color: %(eyebrow_color)s; font-size: %(eyebrow_size)gpt; font-weight: 700; }
-                #summaryBadge { background: %(badge_bg)s; color: %(badge_text)s; border: 1px solid %(badge_border)s; border-radius: 12px; padding: %(badge_padding_v)spx %(badge_padding_h)spx; font-size: %(badge_font_size)gpt; font-weight: 700; }
                 #helper { color: %(helper_color)s; font-size: %(helper_size)gpt; }
-                #stageTitle { color: %(title_color)s; font-size: %(helper_size)gpt; font-weight: 700; }
-                #stageStatus { color: %(text_color)s; font-size: %(helper_size)gpt; font-weight: 600; }
-                #stageChip { border-radius: 12px; padding: 4px 10px; font-size: %(badge_font_size)gpt; font-weight: 700; min-width: 74px; }
-                #stageDivider { color: %(card_border)s; background: %(card_border)s; min-height: 1px; max-height: 1px; border: none; }
                 QTabWidget::pane { border: none; background: transparent; margin-top: %(tab_margin_top)spx; }
                 QTabBar::tab { background: %(tab_bg)s; border: 1px solid %(shell_border)s; border-bottom: none; border-top-left-radius: 14px; border-top-right-radius: 14px; padding: %(tab_padding_v)spx %(tab_padding_h)spx; margin-right: 6px; min-width: %(tab_min_width)spx; color: %(helper_color)s; font-weight: 700; }
                 QTabBar::tab:hover { background: %(tab_hover)s; color: %(title_color)s; }
@@ -3085,31 +2843,23 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         return items
 
     def selected_radiation_frequencies(self) -> list[float]:
-        if not hasattr(self, "radiation_frequency_list"):
-            return []
-        values: list[float] = []
-        for index in range(self.radiation_frequency_list.count()):
-            item = self.radiation_frequency_list.item(index)
-            if item.checkState() != Qt.Checked:
-                continue
-            try:
-                values.append(round(float(item.data(Qt.UserRole)), 6))
-            except (TypeError, ValueError):
-                continue
-        return sorted(set(values))
+        available = self._available_radiation_frequencies() if self.active_project_slug else []
+        if self._project_radiation_frequencies is None:
+            return self._default_radiation_frequencies(available)
+        return sorted(set(available).intersection(self._project_radiation_frequencies))
 
     def radiation_frequencies_arg(self) -> str | None:
         if self._project_radiation_frequencies is None:
             return None
         return ",".join(f"{value:.6f}".rstrip("0").rstrip(".") for value in self.selected_radiation_frequencies())
 
-    def _selected_radiation_set(self) -> set[float]:
-        stored = normalize_radiation_frequencies(self._project_radiation_frequencies)
-        if stored is not None:
-            return set(stored)
-        return set(self._default_radiation_frequencies())
-
     def _available_radiation_frequencies(self) -> list[float]:
+        cached = self._cache_get("radiation_frequency_headers")
+        if cached is not None:
+            return cached
+        return self._cache_set("radiation_frequency_headers", self._read_available_radiation_frequencies())
+
+    def _read_available_radiation_frequencies(self) -> list[float]:
         frequencies: set[float] = set()
         for path in self.selected_ffs():
             frequencies.update(self._cached_ffs_frequency_headers(path))
@@ -3154,8 +2904,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._ffs_frequency_cache[cache_key] = (signature[0], signature[1], list(values))
         return values
 
-    def _closest_available_frequencies(self, targets: list[float], count: int) -> list[float]:
-        available = self._available_radiation_frequencies()
+    def _closest_available_frequencies(self, available: list[float], targets: list[float], count: int) -> list[float]:
         if not available or count <= 0:
             return []
         selected: list[float] = []
@@ -3166,8 +2915,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             selected.append(min(remaining, key=lambda value: (abs(value - target), value)))
         return selected[:count]
 
-    def _default_radiation_frequencies(self) -> list[float]:
-        available = self._available_radiation_frequencies()
+    def _default_radiation_frequencies(self, available: list[float]) -> list[float]:
         if not available:
             return []
         template_name = self.selected_datasheet_template_name().lower() if hasattr(self, "datasheet_template_combo") else ""
@@ -3180,70 +2928,65 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         else:
             step = (available[-1] - available[0]) / float(count - 1)
             targets = [available[0] + step * index for index in range(count)]
-        return self._closest_available_frequencies(targets, count)
+        return self._closest_available_frequencies(available, targets, count)
 
     def refresh_radiation_frequency_list(self) -> None:
-        if not hasattr(self, "radiation_frequency_list"):
-            return
-        available = self._available_radiation_frequencies() if self.active_project_slug else []
-        selected = self._selected_radiation_set()
-        self._suppress_radiation_frequency_change = True
-        self.radiation_frequency_list.clear()
-        for value in available:
-            item = QListWidgetItem(f"{value:g} GHz")
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            item.setData(Qt.UserRole, value)
-            item.setCheckState(Qt.Checked if value in selected else Qt.Unchecked)
-            self.radiation_frequency_list.addItem(item)
-        self._suppress_radiation_frequency_change = False
         has_project = bool(self.active_project_slug)
-        has_available = bool(available)
-        self.radiation_frequency_list.setEnabled(has_project and has_available)
-        self.radiation_defaults_button.setEnabled(has_project and has_available)
-        self.radiation_select_all_button.setEnabled(has_project and has_available)
-        self.radiation_clear_button.setEnabled(has_project and has_available)
-        self._update_radiation_frequency_state_label(has_project=has_project, available_count=len(available))
-
-    def _update_radiation_frequency_state_label(self, *, has_project: bool | None = None, available_count: int | None = None) -> None:
-        if not hasattr(self, "radiation_frequency_state_label"):
-            return
-        has_project = bool(self.active_project_slug) if has_project is None else has_project
-        available_count = self.radiation_frequency_list.count() if available_count is None else available_count
+        available = self._available_radiation_frequencies() if has_project else []
+        values = set(available)
+        configured = self._project_radiation_frequencies
+        selected = set(self._default_radiation_frequencies(available) if configured is None else configured)
+        active = has_project and not self.studio_run_active()
+        self.radiation_unselected.show_frequencies(tuple((value, True) for value in sorted(values - selected)))
+        self.radiation_selected.show_frequencies(tuple((value, value in values) for value in sorted(selected)))
+        self.radiation_unselected.setEnabled(active and bool(values - selected))
+        self.radiation_selected.setEnabled(active and bool(selected))
+        self.radiation_defaults_button.setEnabled(active and configured is not None)
+        self.radiation_select_all_button.setEnabled(active and bool(values - selected))
+        self.radiation_clear_button.setEnabled(active and configured != [])
         if not has_project:
-            self.radiation_frequency_state_label.setText("Create or select a project first.")
-        elif available_count <= 0:
-            self.radiation_frequency_state_label.setText("No radiation frequencies found in enabled far-field files yet.")
+            text = "Create or select a project first."
+        elif configured is None:
+            text = f"Project defaults · {len(selected)} of {len(values)} frequencies selected."
         else:
-            checked = len(self.selected_radiation_frequencies())
-            self.radiation_frequency_state_label.setText(f"{checked}/{available_count} frequencies selected for datasheets.")
+            count = len(selected & values)
+            missing = len(selected - values)
+            text = f"{count} of {len(values)} available frequencies selected."
+            if missing:
+                text += f" {missing} unavailable selection(s) are saved and excluded from export."
+            if not count:
+                text += " The PDF will omit radiation patterns."
+        if has_project and not available:
+            text += " No radiation frequencies are currently available."
+        self.radiation_frequency_state_label.setText(text)
 
-    def _set_radiation_frequency_selection(self, values: list[float]) -> None:
-        selected = set(normalize_radiation_frequencies(values) or [])
-        self._suppress_radiation_frequency_change = True
-        for index in range(self.radiation_frequency_list.count()):
-            item = self.radiation_frequency_list.item(index)
-            try:
-                value = round(float(item.data(Qt.UserRole)), 6)
-            except (TypeError, ValueError):
-                value = 0.0
-            item.setCheckState(Qt.Checked if value in selected else Qt.Unchecked)
-        self._suppress_radiation_frequency_change = False
-        self._project_radiation_frequencies = sorted(selected)
-        self._update_radiation_frequency_state_label()
+    def _set_radiation_frequency_selection(self, values: list[float] | None) -> None:
+        self._project_radiation_frequencies = normalize_radiation_frequencies(values)
         self._mark_project_dirty()
 
-    def on_radiation_frequency_item_changed(self, _item: QListWidgetItem) -> None:
-        if self._loading_project or self._suppress_radiation_frequency_change:
+    def _transfer_radiation_frequency(self, value: float, source: FrequencyList) -> None:
+        if not self.active_project_slug or self.studio_run_active():
             return
-        self._project_radiation_frequencies = self.selected_radiation_frequencies()
-        self._update_radiation_frequency_state_label()
-        self._mark_project_dirty()
+        stored = self._project_radiation_frequencies
+        chosen = set(self.selected_radiation_frequencies() if stored is None else stored)
+        if source is self.radiation_selected:
+            chosen.discard(value)
+        else:
+            chosen.add(value)
+        self._set_radiation_frequency_selection(sorted(chosen))
+        if not source.isEnabled():
+            destination = self.radiation_unselected if source is self.radiation_selected else self.radiation_selected
+            destination.setFocus()
+            if destination.currentRow() < 0:
+                destination.setCurrentRow(0)
 
     def select_default_radiation_frequencies(self) -> None:
-        self._set_radiation_frequency_selection(self._default_radiation_frequencies())
+        self._set_radiation_frequency_selection(None)
 
     def select_all_radiation_frequencies(self) -> None:
-        self._set_radiation_frequency_selection(self._available_radiation_frequencies())
+        values = set(self._available_radiation_frequencies())
+        values.update(self._project_radiation_frequencies or ())
+        self._set_radiation_frequency_selection(sorted(values))
 
     def clear_radiation_frequencies(self) -> None:
         self._set_radiation_frequency_selection([])
@@ -3330,7 +3073,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             snapshot["technical_data"] = self._technical_data_snapshot()
             if self._technical_sheet_override:
                 snapshot["technical_data_sheet"] = self._technical_sheet_override
-            snapshot["radiation_pattern_frequencies_ghz"] = None if self._project_radiation_frequencies is None else self.selected_radiation_frequencies()
+            frequencies = None if self._project_radiation_frequencies is None else self.selected_radiation_frequencies()
+            snapshot["radiation_pattern_frequencies_ghz"] = frequencies
+            if frequencies == []:
+                snapshot["omit_radiation_patterns"] = True
         if stage_key in {"extract", "plot", "datasheet"}:
             snapshot["beam_workbook"] = self._path_fingerprint(self.deduced_beam_output())
         if stage_key == "datasheet":
@@ -3586,280 +3332,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
     def _chip_rgba(self, color: QColor, alpha: int) -> str:
         return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
 
-    def _stage_chip_style(self, tone: str) -> str:
-        theme = THEME_STYLES.get(self.theme, THEME_STYLES["light"])
-        title = QColor(theme["title_color"])
-        helper = QColor(theme["helper_color"])
-        semantic_colors = {
-            "ready": QColor("#2f9e5b"),
-            "running": QColor("#2f80ed"),
-            "queued": QColor("#6b7a90"),
-            "stale": QColor("#d69e2e"),
-            "failed": QColor("#d64545"),
-            "blocked": QColor("#8b5cf6"),
-            "cancelled": QColor("#8b94a7"),
-            "muted": QColor("#66758a"),
-        }
-        base = semantic_colors.get(tone, semantic_colors["muted"])
-        text = helper if tone == "muted" else title
-        background_alpha = 48 if tone in {"ready", "running", "stale", "failed", "blocked"} else 36
-        border_alpha = 170 if tone in {"ready", "running", "stale", "failed", "blocked"} else 120
-        return (
-            f"background: {self._chip_rgba(base, background_alpha)}; "
-            f"border: 1px solid {self._chip_rgba(base, border_alpha)}; "
-            f"color: {text.name()};"
-        )
-
-    def _readiness_badge_style(self, tone: str) -> str:
-        theme = THEME_STYLES.get(self.theme, THEME_STYLES["light"])
-        title = QColor(theme["title_color"])
-        helper = QColor(theme["helper_color"])
-        semantic_colors = {
-            "ready": QColor("#2f9e5b"),
-            "warning": QColor("#d69e2e"),
-            "blocked": QColor("#d64545"),
-            "running": QColor("#2f80ed"),
-            "optional": QColor("#6b7a90"),
-            "muted": QColor("#66758a"),
-        }
-        base = semantic_colors.get(tone, semantic_colors["muted"])
-        text = helper if tone in {"optional", "muted"} else title
-        background_alpha = 48 if tone in {"ready", "warning", "blocked", "running"} else 36
-        border_alpha = 170 if tone in {"ready", "warning", "blocked", "running"} else 120
-        return (
-            f"background: {self._chip_rgba(base, background_alpha)}; "
-            f"border: 1px solid {self._chip_rgba(base, border_alpha)}; "
-            f"color: {text.name()};"
-        )
-
-    def _set_readiness_badge(self, key: str, text: str, tone: str) -> None:
-        badge = self.readiness_badges[key]
-        badge.setText(text)
-        badge.setStyleSheet(self._readiness_badge_style(tone))
-
-    def _refresh_stage_labels(self) -> None:
-        if not self.stage_status_labels or not self.stage_open_buttons:
-            return
-        is_running = self.studio_run_active()
-        for stage_key, stage_label in STAGE_DEFINITIONS:
-            stage_state = self._stage_state(stage_key)
-            status = str(stage_state.get("status", "")).strip().lower()
-            last_finished = str(stage_state.get("last_finished_at", "")).strip()
-            last_success = str(stage_state.get("last_success_at", "")).strip()
-            applicable = self._stage_is_applicable(stage_key)
-            output_exists = self._stage_output_exists(stage_key)
-            any_output_exists = self._stage_output_any_exists(stage_key)
-            has_project = bool(self.active_project_slug)
-            blockers = self._run_preflight_messages([stage_key]) if has_project and applicable else []
-            self.stage_open_buttons[stage_key].setEnabled(bool(self.active_project_slug) and output_exists)
-            self.stage_reveal_actions[stage_key].setEnabled(bool(self.active_project_slug) and any_output_exists)
-            self.stage_delete_actions[stage_key].setEnabled(bool(self.active_project_slug) and any_output_exists)
-            self.stage_rerun_buttons[stage_key].setEnabled(
-                has_project
-                and applicable
-                and not blockers
-                and not is_running
-            )
-            run_button = self.stage_rerun_buttons[stage_key]
-            run_button.setText("Rerun" if output_exists or status == "failed" else "Generate")
-            run_button.setToolTip("\n".join(blockers) or f"Generate the {stage_label.lower()} output.")
-            self.stage_open_buttons[stage_key].setVisible(output_exists)
-            self.stage_rerun_buttons[stage_key].setVisible(has_project and applicable)
-            self.stage_more_buttons[stage_key].setVisible(has_project and (applicable or any_output_exists))
-            self.stage_more_buttons[stage_key].setEnabled(has_project and any_output_exists)
-            if not self.active_project_slug:
-                text = "No project selected."
-                timestamp_text = "Generated: not available"
-                chip_text = "None"
-                chip_tone = "muted"
-            elif stage_key == self._current_stage_key:
-                progress = self._live_stage_progress_text(stage_key)
-                text = "Running"
-                if progress:
-                    text += f" ({progress})"
-                timestamp_text = "Generated: in progress"
-                chip_text = "Running"
-                chip_tone = "running"
-            elif stage_key in self._pending_stage_keys:
-                text = "Queued"
-                timestamp_text = f"Generated: {format_timestamp(last_success)}" if last_success and any_output_exists else "Generated: waiting"
-                chip_text = "Queued"
-                chip_tone = "queued"
-            elif not applicable:
-                text = "Not configured for this project."
-                timestamp_text = "Generated: not applicable"
-                chip_text = "Off"
-                chip_tone = "muted"
-            elif status in {"failed", "cancelled", "blocked"} and (not last_success or last_finished >= last_success):
-                text = status.capitalize()
-                if status == "blocked" and stage_state.get("blocked_by"):
-                    text += f" by {STAGE_LABELS.get(str(stage_state['blocked_by']), str(stage_state['blocked_by']).title())}"
-                timestamp_text = f"Generated: {format_timestamp(last_success)}" if last_success and any_output_exists else "Generated: not available"
-                chip_text = status.capitalize()
-                chip_tone = status
-            elif blockers:
-                text = blockers[0]
-                timestamp_text = f"Generated: {format_timestamp(last_success)}" if last_success else "Generated: not yet"
-                chip_text = "Blocked"
-                chip_tone = "blocked"
-            elif self._stage_is_stale(stage_key):
-                text = self._stage_stale_detail(stage_key) or "Stale"
-                timestamp_text = f"Generated: {format_timestamp(last_success)}" if last_success else "Generated: unknown"
-                chip_text = "Stale"
-                chip_tone = "stale"
-            elif output_exists:
-                stamp = format_timestamp(str(stage_state.get("last_success_at", "")))
-                text = "Ready"
-                timestamp_text = f"Generated: {stamp}"
-                chip_text = "Ready"
-                chip_tone = "ready"
-            elif status == "failed":
-                text = "Failed"
-                timestamp_text = f"Generated: {format_timestamp(last_success)}" if last_success and any_output_exists else "Generated: not available"
-                chip_text = "Failed"
-                chip_tone = "failed"
-            elif status == "cancelled":
-                text = "Cancelled"
-                timestamp_text = f"Generated: {format_timestamp(last_success)}" if last_success and any_output_exists else "Generated: not available"
-                chip_text = "Cancelled"
-                chip_tone = "cancelled"
-            elif status == "blocked":
-                text = "Blocked"
-                timestamp_text = f"Generated: {format_timestamp(last_success)}" if last_success and any_output_exists else "Generated: not available"
-                chip_text = "Blocked"
-                chip_tone = "blocked"
-            else:
-                text = "Ready to generate."
-                timestamp_text = "Generated: not yet"
-                chip_text = "Waiting"
-                chip_tone = "muted"
-            self.stage_status_labels[stage_key].setText(text)
-            self.stage_timestamp_labels[stage_key].setText(timestamp_text)
-            self.stage_chip_labels[stage_key].setText(chip_text)
-            self.stage_chip_labels[stage_key].setStyleSheet(self._stage_chip_style(chip_tone))
-
-    def _refresh_run_readiness(self) -> None:
-        has_project = bool(self.active_project_slug)
-        total_ffs = len(self.collect_ffs_items()) if has_project else 0
-        enabled_ffs = self._enabled_ffs_count() if has_project else 0
-        missing_enabled = self._missing_enabled_ffs() if has_project else []
-        s2p = self.selected_s2p() if has_project else ""
-        touchstone_ready = bool(s2p) and self._cached_path_exists(Path(s2p))
-        stale_stages = self._stale_stage_keys() if has_project else []
-        latest_failed = self._latest_failed_stage_key() if has_project else ""
-        applicable_stages = [
-            stage_key
-            for stage_key, _label in STAGE_DEFINITIONS
-            if has_project and self._stage_is_applicable(stage_key)
-        ]
-        ready_stages = [stage_key for stage_key in applicable_stages if self._stage_output_exists(stage_key)]
-        running = self.studio_run_active()
-        unsaved_changes = self.has_unsaved_project_changes()
-        full_issues = self._run_preflight_issues(FULL_PIPELINE_STAGE_KEYS)
-        self.btn_full.setEnabled(not running and not full_issues)
-        self.btn_full.setToolTip(
-            "\n".join(issue.message for issue in full_issues) or "Generate all pipeline outputs."
-        )
-
-        if not has_project:
-            self._set_readiness_badge("project", "Not selected", "muted")
-            self._set_readiness_badge("inputs", "No files", "muted")
-            self._set_readiness_badge("touchstone", "Not selected", "muted")
-            self._set_readiness_badge("outputs", "No outputs", "muted")
-            self.readiness_summary.setText("Create a project first. Input paths, preset selection, and output freshness are tracked per project.")
-            self._set_readiness_action("Create project", self.create_project, tooltip="Create a new project.")
-            return
-
-        self._set_readiness_badge("project", "Unsaved" if unsaved_changes else "Saved", "warning" if unsaved_changes else "ready")
-        if missing_enabled:
-            self._set_readiness_badge("inputs", "Files missing", "blocked")
-        elif total_ffs == 0:
-            self._set_readiness_badge("inputs", "No files", "warning")
-        elif enabled_ffs == 0:
-            self._set_readiness_badge("inputs", "All disabled", "warning")
-        else:
-            self._set_readiness_badge("inputs", f"{enabled_ffs} ready", "ready")
-
-        if not s2p:
-            self._set_readiness_badge("touchstone", "Optional", "optional")
-        elif touchstone_ready:
-            self._set_readiness_badge("touchstone", "Ready", "ready")
-        else:
-            self._set_readiness_badge("touchstone", "File missing", "blocked")
-
-        if running:
-            outputs_state = "Running"
-        elif stale_stages:
-            outputs_state = f"{len(stale_stages)} stale"
-        elif not ready_stages:
-            outputs_state = "Not generated"
-        elif len(ready_stages) < len(applicable_stages):
-            outputs_state = "Partial"
-            outputs_tone = "warning"
-        else:
-            outputs_state = "Up to date"
-            outputs_tone = "ready"
-        if running:
-            outputs_tone = "running"
-        elif stale_stages:
-            outputs_tone = "warning"
-        elif not ready_stages:
-            outputs_tone = "muted"
-        self._set_readiness_badge("outputs", outputs_state, outputs_tone)
-
-        if running:
-            stage_label = STAGE_LABELS.get(self._current_stage_key, self._current_stage_key.title()) if self._current_stage_key else "Pipeline"
-            queued = len(self._pending_stage_keys)
-            summary = f"{stage_label} is running."
-            progress = self._live_stage_progress_text()
-            if progress:
-                summary += f" {progress}."
-            summary += f" {queued} stage(s) remain queued." if queued else " The queue is active."
-            self.readiness_summary.setText(summary)
-            self._set_readiness_action("Run Full Pipeline", self.run_full, enabled=False, tooltip="")
-            return
-
-        if full_issues:
-            self.readiness_summary.setText("\n".join(issue.message for issue in full_issues))
-            if not enabled_ffs and not self._run_preflight_issues(["vswr"]):
-                self._set_readiness_action("Run VSWR", self.run_vswr)
-            elif full_issues[0].code == "missing_template":
-                self._set_readiness_action("Open Document", self._show_document_tab)
-            elif full_issues[0].code.startswith(("invalid_frequency", "invalid_compliance", "missing_compliance")):
-                self._set_readiness_action("Open Processing", self._show_processing_tab)
-            else:
-                self._set_readiness_action("Open Inputs", self._show_inputs_tab)
-            return
-
-        needed = self._needed_rerun_stage_keys()
-        if latest_failed and needed:
-            self.readiness_summary.setText(self._recovery_plan_text())
-            self._set_readiness_action("Run Full Pipeline", self.run_full)
-            return
-
-        if stale_stages:
-            stale_details = [self._stage_stale_detail(key) for key in stale_stages]
-            stale_details = [detail for detail in stale_details if detail]
-            if stale_details:
-                self.readiness_summary.setText(f"{stale_details[0]} {self._recovery_plan_text()}")
-            else:
-                self.readiness_summary.setText(self._recovery_plan_text())
-            self._set_readiness_action("Run Full Pipeline", self.run_full, enabled=False, tooltip="")
-            return
-
-        if not ready_stages:
-            self.readiness_summary.setText("The project is configured, but no outputs have been generated yet.")
-            self._set_readiness_action("Run Full Pipeline", self.run_full, tooltip="Generate all configured outputs.")
-            return
-
-        if len(ready_stages) < len(applicable_stages):
-            self.readiness_summary.setText("Some configured outputs are ready, but others have not been generated yet.")
-            self._set_readiness_action("Run Full Pipeline", self.run_full, tooltip="Complete the remaining outputs with a full rerun.")
-            return
-
-        self.readiness_summary.setText("Generated outputs are up to date.")
-        self._set_readiness_action("Run Full Pipeline", self.run_full, tooltip="Run the full pipeline again for a fresh rebuild.")
-
     def _refresh_project_summary(self) -> None:
         if not self.active_project_slug:
             self._set_save_state_indicator(self.project_save_state_indicator, "No project selected", "neutral")
@@ -3868,8 +3340,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             self.project_save_state_indicator.set_diff_items(self._project_diff_items())
         else:
             self._set_save_state_indicator(self.project_save_state_indicator, "Project saved", "saved")
-        self._refresh_run_readiness()
-        self._refresh_stage_labels()
 
     def selected_ffs(self) -> list[str]:
         return [str(item["path"]) for item in self.collect_ffs_items() if bool(item["enabled"])]
@@ -4037,7 +3507,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             settings=self.collect_preset_values(),
             presets=self.project_legacy_presets,
             active_preset=self.project_active_preset,
-            radiation_pattern_frequencies_ghz=None if self._project_radiation_frequencies is None else self.selected_radiation_frequencies(),
+            radiation_pattern_frequencies_ghz=self._project_radiation_frequencies,
             run_state=clean_run_state(dict(self.project_run_state)),
         )
 
@@ -4086,8 +3556,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             self._update_project_action_state()
             self.refresh_radiation_frequency_list()
             self.refresh_generation_desk()
-            if self.plot_preview.isVisible():
-                self.plot_preview_timer.start()
         finally:
             if not was_enabled:
                 self._refresh_cache = {}
@@ -4108,8 +3576,13 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.project_duplicate_action.setEnabled(has_project)
         self.project_delete_action.setEnabled(has_project)
         self.project_run_menu.setEnabled(has_project)
+        full_issues = self._run_preflight_messages(FULL_PIPELINE_STAGE_KEYS) if has_project else []
+        self.project_run_full_action.setEnabled(has_project and not is_running and not full_issues)
+        self.project_run_full_action.setToolTip("\n".join(full_issues))
+        self.project_validate_action.setEnabled(has_project and not is_running)
         for stage_key, action in (
             ("beam", self.project_run_beam_action),
+            ("compliance", self.project_run_compliance_action),
             ("extract", self.project_run_extract_action),
             ("datasheet", self.project_run_datasheet_action),
             ("plot", self.project_run_plot_action),
@@ -4125,17 +3598,16 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.project_export_action.setEnabled(has_project)
         has_generated_outputs = any(self._cached_path_exists(path) for path in self._all_generated_output_files()) if has_project else False
         self.project_delete_outputs_action.setEnabled(has_project and not is_running and has_generated_outputs)
+        for key, action in self.project_stage_cleanup_actions.items():
+            action.setEnabled(has_project and not is_running and self._stage_output_any_exists(key))
         self.project_open_folder_action.setEnabled(has_project)
         for widget in (
-            self.btn_validate,
-            self.btn_clear_outputs,
             self.ffs_list,
             self.ffs_port_label_field,
             self.s2p_field,
             self.technical_data_field,
             self.add_ffs_button,
             self.ffs_actions,
-            self.s2p_actions,
             self.select_s2p_button,
             self.clear_s2p_action,
             self.open_s2p_action,
@@ -4143,34 +3615,25 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             self.google_sheet_technical_data_button,
             self.google_credentials_button,
             self.open_technical_data_button,
-            self.radiation_frequency_list,
-            self.radiation_defaults_button,
-            self.radiation_select_all_button,
-            self.radiation_clear_button,
             self.datasheet_template_combo,
             self.pdf_metadata_author,
             self.adf_manufacturer,
             self.adf_model,
         ):
             widget.setEnabled(has_project and not is_running)
-        self.btn_clear_outputs.setEnabled(has_project and not is_running and has_generated_outputs)
-        self.btn_run_needed.setEnabled(can_run_needed)
         if needed_issues:
             message = "\n".join(issue.message for issue in needed_issues)
-            self.btn_run_needed.setToolTip(message)
             self.project_run_needed_action.setToolTip(message)
         elif needed_stage_keys:
-            needed_label = self._stage_label_list(needed_stage_keys)
-            self.btn_run_needed.setToolTip(f"Run only failed or stale outputs: {needed_label}.")
             self.project_run_needed_action.setToolTip(self._recovery_plan_text())
         else:
-            self.btn_run_needed.setToolTip("No failed or stale outputs need rerun.")
             self.project_run_needed_action.setToolTip("No failed or stale outputs need rerun.")
         can_cancel = bool(
             has_project and (self.proc.running_cmd or self.proc.queue or self._current_stage_key or self._pending_stage_keys)
         )
         self.btn_cancel.setEnabled(can_cancel or (self._preparing_desk_run and not self._desk_cancel_preparation))
         self.btn_cancel.setVisible(can_cancel or self._preparing_desk_run)
+        self.clear_s2p_action.setEnabled(has_project and not is_running and bool(self.selected_s2p()))
         self.open_s2p_action.setEnabled(has_project and not is_running and bool(self.selected_s2p()))
         self.open_technical_data_button.setEnabled(has_project and not is_running and bool(self.selected_technical_data()))
         self._update_ffs_action_state()
@@ -5256,7 +4719,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             self._desk_cancel_preparation = True
         if self.proc.running_cmd or self.proc.queue:
             self.cancel_run()
-        self.plot_preview.stop()
         self.desk_pdf.clear()
         self.store.set("console_visible", bool(hasattr(self, "console_window") and self.console_window.isVisible()))
         self.store.set("help_visible", bool(hasattr(self, "help_window") and self.help_window.isVisible()))

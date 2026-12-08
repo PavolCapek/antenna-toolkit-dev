@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QBoxLayout, QButtonGroup, QFrame, QHeaderView, QHBoxLayout, QLabel,
-    QPlainTextEdit, QPushButton, QStackedWidget, QStyle, QTableWidget,
+    QAbstractItemView, QBoxLayout, QButtonGroup, QFrame, QHeaderView, QHBoxLayout, QLabel,
+    QListWidget, QListWidgetItem, QPushButton, QStackedWidget, QStyle, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -17,6 +17,7 @@ from studio_support import display_workspace_path, open_in_file_manager
 
 BUILD_LABELS = {
     "beam": "Far-field workbook",
+    "compliance": "Standards compliance",
     "extract": "Extract data",
     "plot": "Radiation plots",
     "vswr": "VSWR plot",
@@ -77,6 +78,44 @@ def set_row(grid: QTableWidget, row: int, cells: tuple[str, ...]) -> None:
         if item.text() != value:
             item.setText(value)
             item.setToolTip(value)
+
+
+class FrequencyList(QListWidget):
+    transfer = Signal(float)
+
+    def __init__(self, label: str):
+        super().__init__(accessibleName=label)
+        self.setMinimumHeight(190)
+        self.setMaximumHeight(330)
+        self._frequencies: tuple[tuple[float, bool], ...] = ()
+        self.itemClicked.connect(self._transfer_item)
+
+    def show_frequencies(self, frequencies: tuple[tuple[float, bool], ...]) -> None:
+        if frequencies == self._frequencies:
+            return
+        self._frequencies = frequencies
+        current_row = self.currentRow()
+        scroll = self.verticalScrollBar().value()
+        self.clear()
+        for value, available in frequencies:
+            text = f"{value:.6f}".rstrip("0").rstrip(".") + " GHz"
+            item = QListWidgetItem(text if available else f"{text} (unavailable)")
+            item.setData(Qt.UserRole, value)
+            self.addItem(item)
+        if current_row >= 0 and self.count():
+            self.setCurrentRow(min(current_row, self.count() - 1))
+        self.verticalScrollBar().setValue(scroll)
+
+    def _transfer_item(self, item: QListWidgetItem) -> None:
+        self.transfer.emit(item.data(Qt.UserRole))
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and self.currentItem() is not None:
+            if not event.isAutoRepeat():
+                self._transfer_item(self.currentItem())
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class SourceTable(QTableWidget):
@@ -144,6 +183,7 @@ class GenerationDeskMixin:
     def build_desk_shell(self, root: QVBoxLayout, generate_page: QWidget, output_page: QWidget) -> None:
         self._desk_run_project = ""
         self._desk_run_plan: dict[str, str] = {}
+        self._desk_manual_steps: list[str] = []
         self._desk_completed_steps: set[str] = set()
         self._desk_start_error = ""
         self._desk_sources_signature = None
@@ -251,14 +291,25 @@ class GenerationDeskMixin:
             self.technical_sheet_combo.setFocus()
         elif code.startswith(("invalid_frequency", "invalid_compliance", "missing_compliance")):
             self._show_processing_tab()
-            field = self.shared_fmin if code == "invalid_frequency_window" else self.compliance_fmin
+            field = {
+                "invalid_frequency_window": self.shared_fmin,
+                "invalid_compliance_sector_width": self.compliance_sector_width,
+                "missing_compliance_sector_center": self.compliance_sector_center,
+            }.get(code, self.compliance_fmin)
             field.setFocus()
         else:
             self._show_inputs_tab()
             if code == "google_sheet_auth_required":
+                self.technical_data_mode.setCurrentIndex(1)
                 focus = self.google_credentials_button
             elif code.startswith(("missing_technical", "invalid_technical", "google_sheet")):
-                focus = self.google_sheet_technical_data_button if self.technical_data_is_google_sheet() else self.select_technical_data_button
+                google = self.technical_data_is_google_sheet()
+                if self.selected_technical_data():
+                    self.technical_data_mode.setCurrentIndex(int(google))
+                focus = (
+                    self.google_sheet_technical_data_button
+                    if self.technical_data_mode.currentIndex() else self.select_technical_data_button
+                )
             elif "touchstone" in code:
                 focus = self.select_s2p_button
             else:
@@ -266,8 +317,8 @@ class GenerationDeskMixin:
             focus.setFocus()
 
     def build_desk_sources(self, add_files) -> QTableWidget:
-        self.desk_sources = table(("Enabled", "Source", "File", "Port", "Status"), 2, SourceTable(add_files))
-        self.desk_sources.setAccessibleName("Far-field and Touchstone sources")
+        self.desk_sources = table(("Enabled", "File", "Port", "Status"), 1, SourceTable(add_files))
+        self.desk_sources.setAccessibleName("Far-field files")
         self.desk_sources.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.desk_sources.setMinimumHeight(155)
         self.desk_sources.setMaximumHeight(275)
@@ -293,24 +344,20 @@ class GenerationDeskMixin:
         ]
         touchstone = self.selected_s2p()
         touchstone_ready = bool(touchstone and self._cached_path_exists(Path(touchstone)))
-        signature = (rows, touchstone, touchstone_ready)
+        signature = rows
         grid = self.desk_sources
         with QSignalBlocker(grid):
             if signature != self._desk_sources_signature:
                 self._desk_sources_signature = signature
-                grid.setRowCount(len(rows) + 1)
+                grid.setRowCount(len(rows))
                 for index, (path, enabled, port, exists) in enumerate(rows):
                     state = ("Ready" if exists else "File missing") if enabled else "Disabled"
-                    set_row(grid, index, ("", "Far-field", Path(path).name, port or "—", state))
-                    grid.item(index, 2).setToolTip(display_workspace_path(path))
+                    set_row(grid, index, ("", Path(path).name, port or "—", state))
+                    grid.item(index, 1).setToolTip(display_workspace_path(path))
                     checkbox = grid.item(index, 0)
                     checkbox.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
                     checkbox.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
-                    grid.item(index, 4).setForeground(self.desk_state_color("ready" if exists and enabled else "warning" if enabled else ""))
-                set_row(grid, len(rows), ("—", "Touchstone", Path(touchstone).name if touchstone else "Select a file",
-                                         "—", "Ready" if touchstone_ready else "File needed"))
-                grid.item(len(rows), 0).setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-                grid.item(len(rows), 4).setForeground(self.desk_state_color("ready" if touchstone_ready else "warning"))
+                    grid.item(index, 3).setForeground(self.desk_state_color("ready" if exists and enabled else "warning" if enabled else ""))
                 grid.setFixedHeight(min(270, max(118, 39 * (len(rows) + 2))))
             selected = {
                 index for index in range(self.ffs_list.count()) if self.ffs_list.item(index).isSelected()
@@ -325,6 +372,10 @@ class GenerationDeskMixin:
             ("Technical data", ("missing_technical", "invalid_technical", "google_sheet")),
             ("Template", ("missing_template",)),
         )
+        self.desk_touchstone_state.setText(
+            "Ready" if touchstone_ready else "File missing" if touchstone else "Select a Touchstone file."
+        )
+        self.desk_state_label(self.desk_touchstone_state, "ready" if touchstone_ready else "warning")
         for label, (title, prefixes) in zip(self.desk_source_checks, by_source):
             issue = next((item for item in issues if item.code.startswith(prefixes)), None)
             label.setText(issue.message if issue else f"{title} ready")
@@ -380,36 +431,16 @@ class GenerationDeskMixin:
         output_layout.addStretch(1)
         layout.addWidget(BuildColumns(steps, output))
 
-        self.desk_log_button = QPushButton("Run log")
-        self.desk_log_button.setCheckable(True)
-        self._desk_log = QPlainTextEdit()
-        self._desk_log.setReadOnly(True)
-        self._desk_log.setAccessibleName("Run log")
-        self._desk_log.setMaximumBlockCount(400)
-        self._desk_log.setMaximumHeight(140)
-        self._desk_log.hide()
-        self.desk_log_button.toggled.connect(self._desk_log.setVisible)
-        log_row = QHBoxLayout()
-        log_row.addWidget(self.desk_log_button)
-        log_row.addStretch(1)
         self.desk_regenerate = QPushButton("Regenerate PDF")
         self.desk_regenerate.clicked.connect(lambda: self.run_desk_datasheet(force_pdf=True))
-        log_row.addWidget(self.desk_regenerate)
-        copy_log = QPushButton("Copy log")
-        copy_log.clicked.connect(self._copy_desk_log)
-        copy_log.hide()
-        self.desk_log_button.toggled.connect(copy_log.setVisible)
-        log_row.addWidget(copy_log)
-        layout.addLayout(log_row)
-        layout.addWidget(self._desk_log)
-
-    def _copy_desk_log(self) -> None:
-        QApplication.clipboard().setText(self._desk_log.toPlainText())
+        layout.addWidget(self.desk_regenerate, 0, Qt.AlignRight)
 
     def _refresh_desk_generate(self, plan: dict[str, str], issues: list, active: bool) -> None:
         has_project = bool(self.active_project_slug)
-        same_run = has_project and self._desk_run_project == self.active_project_slug
-        run_plan = self._desk_run_plan if same_run else {}
+        same_project = has_project and self._desk_run_project == self.active_project_slug
+        pdf_job = bool(same_project and self._desk_run_plan)
+        manual_steps = self._desk_manual_steps if same_project else []
+        run_steps = self._desk_run_plan if pdf_job else manual_steps
         self.desk_generate_project.setText(
             f"{self.active_project_name}  ·  {self.datasheet_template_combo.currentText()}" if has_project else ""
         )
@@ -417,10 +448,10 @@ class GenerationDeskMixin:
             (key for key in reversed(DATASHEET_STAGES) if key in plan and self._stage_state(key).get("status") == "failed"),
             "",
         )
-        error = self._desk_start_error if same_run else ""
+        error = self._desk_start_error if pdf_job else ""
         self._desk_issue_code = issues[0].code if issues else ""
         if active:
-            title = "Generating PDF" if same_run else "Run in progress"
+            title = "Generating PDF" if pdf_job else "Run in progress"
             message = self.run_info.text() if self._preparing_desk_run else self._running_summary_text()
             action, tone = "", "running"
         elif issues:
@@ -429,7 +460,7 @@ class GenerationDeskMixin:
             action, tone = ("Fix input" if has_project else "New project"), "warning"
         elif error or failed:
             title = f"{BUILD_LABELS[failed]} failed" if failed else "Could not start generation"
-            message = error or "Check the run log, then retry. Completed steps can be reused."
+            message = error or "Use Show Console to inspect the error. Completed steps can be reused."
             action, tone = "Retry failed step", "error"
         elif not plan:
             title, message = "Datasheet ready", "The PDF matches the current project inputs and settings."
@@ -447,10 +478,15 @@ class GenerationDeskMixin:
         self.desk_run_action.setVisible(bool(action))
         self.desk_regenerate.setVisible(not active and not issues and not plan and not error)
         self.desk_status.setText(f"{title}  ·  {self.active_project_name}" if has_project else title)
-        for row, key in enumerate(DATASHEET_STAGES):
+        steps = list(DATASHEET_STAGES)
+        if "compliance" in manual_steps:
+            steps.insert(1, "compliance")
+        self.desk_build_grid.setRowCount(len(steps))
+        self.desk_build_grid.setMinimumHeight(232 + 38 * (len(steps) - len(DATASHEET_STAGES)))
+        for row, key in enumerate(steps):
             state = self._stage_state(key) if has_project else {}
             status = state.get("status")
-            is_run_step = key in run_plan
+            is_run_step = key in run_steps
             finished = is_run_step and key in self._desk_completed_steps
             if key == self._current_stage_key:
                 cells = "Running", self._live_stage_progress_text(key) or "Working…"
@@ -458,14 +494,19 @@ class GenerationDeskMixin:
                 cells = "Waiting", "Queued for this run"
             elif finished and status == "success" and (active or key not in plan):
                 cells = "Done", "Output saved"
-            elif status == "failed" and key in plan:
-                cells = "Failed", "See run log or console"
+            elif status == "failed" and (key in plan or is_run_step):
+                cells = "Failed", "Use Show Console"
+            elif key in manual_steps and status == "cancelled":
+                cells = "Cancelled", "The run was cancelled"
+            elif key in manual_steps and status == "blocked":
+                cells = "Blocked", "The previous build stopped"
             elif status in {"blocked", "cancelled"} and key in plan and bool(failed or active):
                 cells = "Waiting", "The previous build stopped"
             elif key in plan:
                 cells = ("Generate" if key == "datasheet" else "Rebuild"), plan[key]
-            elif has_project and not issues:
-                cells = ("Reused" if active or (same_run and not plan) else "Reuse"), "Output is up to date"
+            elif has_project:
+                reused = pdf_job and (active or not plan)
+                cells = ("Reused" if reused else "Reuse"), "Output is up to date"
             else:
                 cells = "Waiting", "Complete project setup"
             set_row(self.desk_build_grid, row, (BUILD_LABELS[key], *cells))
@@ -624,10 +665,9 @@ class GenerationDeskMixin:
         if self._desk_run_project and self._desk_run_project != self.active_project_slug:
             self._desk_run_project = ""
             self._desk_run_plan.clear()
+            self._desk_manual_steps.clear()
             self._desk_completed_steps.clear()
             self._desk_start_error = ""
-            self._desk_log.clear()
-            self.desk_log_button.setChecked(False)
         plan = self.datasheet_build_plan()
         issues = self._run_preflight_issues(list(plan) or ["datasheet"])
         active = self.studio_run_active()

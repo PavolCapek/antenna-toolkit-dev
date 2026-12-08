@@ -6,7 +6,7 @@ This Windows PySide6 app processes CST far-field `.ffs` exports and Touchstone `
 
 ## Pipeline
 
-- `antenna_toolkit_studio.py` manages projects and setup controls, `studio_desk.py` builds the Generation Desk views, and `studio_preview.py` renders PDF pages and plot previews. `studio_run.py` queues stages. `pipeline/commands.py` builds CLI arguments, while `pipeline/stages.py` and `pipeline/versions.py` track which outputs need to be regenerated.
+- `antenna_toolkit_studio.py` manages projects and setup controls, `studio_desk.py` builds the Generation Desk views, and `studio_preview.py` renders PDF pages. `studio_run.py` queues stages. `pipeline/commands.py` builds CLI arguments, while `pipeline/stages.py` and `pipeline/versions.py` track which outputs need to be regenerated.
 - `beamwidth_xlsx.py` builds the beam workbook and pattern exports. `adf_export.py` writes one NSMA ADF envelope per project under `radiaiton pattern files/adf/`. The Standards Compliance min/max fields select the included samples in GHz. A zero bound is unrestricted. ADF gain headers use directivity, and frequency headers report the actual included band in MHz.
 - `compliance_report.py` generates ETSI/FCC results. `extract_data_xlsx.py` summarizes far-field and Touchstone metrics. `plot.py` and `plot_vswr.py` generate chart assets.
 - `datasheet_pdf.py` assembles template PDFs from the Extract workbook, plot assets, and technical data. `datasheet/models.py` formats performance fields. A cut without a downward threshold crossing can leave a beamwidth blank in Extract. The datasheet shows `N/A` for that individual value and retains the other thresholds and polarizations.
@@ -21,7 +21,7 @@ This Windows PySide6 app processes CST far-field `.ffs` exports and Touchstone `
 
 ## Generation Desk UI design
 
-The PySide6 app opens in Generation Desk with persistent **Project setup**, **Generate**, and **Output files** navigation. The first launch under this UI selects Midnight, and subsequent launches use the saved theme. The following mockups are visual references.
+The PySide6 app opens in Generation Desk with persistent **Project setup**, **Generate**, and **Output files** navigation. The first launch under this UI selects Midnight, and subsequent launches use the saved theme. The original mockups describe the visual style.
 
 | Area | Mockups |
 | --- | --- |
@@ -29,10 +29,11 @@ The PySide6 app opens in Generation Desk with persistent **Project setup**, **Ge
 | Generate | [Ready and build plan](design/generation-desk/07-generate-ready.png), [Running](design/generation-desk/08-generating.png), [Failed and retry](design/generation-desk/09-generate-failed.png), [Complete](design/generation-desk/10-generate-complete.png) |
 | Output files | [Output browser](design/generation-desk/11-output-files.png), [Review PDF](design/generation-desk/12-pdf-review.png) |
 
-- **Project setup** shows missing sources inline and previews which settings a shared preset will change. **Plot style** renders a live VSWR preview in a temporary directory and can display the latest gain and radiation exports.
-- **Generate PDF** plans the far-field workbook, extract, radiation plots, VSWR, and PDF in dependency order. It reuses current outputs and keeps the separate compliance report under **Other run options**. The previously published PDF stays available during regeneration or after failure. Retry resumes from the remaining steps.
+- **Sources** groups far-field, Touchstone, and Technical data separately. **Document** uses click-to-move frequency lists. Saved unavailable selections stay with the project and are excluded from export. Defaults use the template's automatic selection, while an explicit empty selection omits radiation patterns. Only PDFs with the old empty-selection behavior require a one-time rebuild.
+- **Processing**, **Y-Axis Ranges**, and **Plot style** show their controls directly. **Generate** uses a single readiness banner, build table, and **Show Console**. **Project actions** contains the full pipeline, standalone stages, validation, and output cleanup.
+- **Generate PDF** reuses current dependencies and keeps the previous PDF accessible during regeneration or after failure. Retry resumes from the remaining steps. The build table shows Compliance when the manual run includes it.
 - **Review PDF** stays inside Studio and renders the published file with thumbnails, page navigation, and zoom. It opens the PDF from memory so the file can be replaced while it is being reviewed. On compact windows the build table stacks above the output panel.
 
 ## Verification
 
-Run `python tools/test_targeted.py` for relevant checks and `python -m pytest -m export_acceptance -q` for export changes. Generation Desk regression coverage is in `tests/test_generation_desk.py`. Keep Qt workflow tests targeted and run them sequentially. To verify recovery with the same project, open **Run log** under **Generate**, fix the reported issue, then use **Retry failed step**.
+Run `python tools/test_targeted.py` for relevant checks and `python -m pytest -m export_acceptance -q` for export changes. Generation Desk regression coverage is in `tests/test_generation_desk.py`. Keep Qt workflow tests targeted and run them sequentially. To verify recovery with the same project, use **Show Console**, fix the reported issue, then select **Retry failed step**.

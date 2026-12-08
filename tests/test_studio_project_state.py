@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from PySide6.QtTest import QTest
 import pytest
 
 from studio_dirty_state_base import *
@@ -97,7 +98,7 @@ class StudioProjectStateTests(StudioDirtyStateBase):
         loaded = self.window.project_store.load_project(self.project.slug)
         self.assertEqual(loaded.ffs_items[0]["port_label"], "Port 1")
 
-    def test_radiation_frequency_checklist_is_project_only_and_marks_datasheet_stale(self) -> None:
+    def test_radiation_frequency_picker_is_project_only_and_marks_datasheet_stale(self) -> None:
         ffs_path = Path(self.temp_dir.name) / "sample.ffs"
         ffs_path.write_text(
             "\n".join(
@@ -127,14 +128,19 @@ class StudioProjectStateTests(StudioDirtyStateBase):
         self.window.refresh_radiation_frequency_list()
         self.app.processEvents()
 
-        self.assertEqual(self.window.radiation_frequency_list.count(), 3)
+        self.assertEqual(self.window.radiation_unselected.count(), 2)
+        self.assertEqual(self.window.radiation_selected.count(), 1)
         self.assertIsNone(self.window._project_radiation_frequencies)
         self.assertEqual(self.window.selected_radiation_frequencies(), [1.5])
         self.window.save_project_changes()
         self.assertNotIn("radiation_pattern_frequencies_ghz", self.window.collect_preset_values())
         initial_snapshot = self.window._current_stage_snapshot("datasheet")
 
-        self.window.radiation_frequency_list.item(0).setCheckState(Qt.Checked)
+        self.window._show_document_tab()
+        self.window.show()
+        self.app.processEvents()
+        available = self.window.radiation_unselected
+        QTest.mouseClick(available.viewport(), Qt.LeftButton, pos=available.visualItemRect(available.item(0)).center())
         self.app.processEvents()
 
         self.assertTrue(self.window.has_unsaved_project_changes())
@@ -143,6 +149,31 @@ class StudioProjectStateTests(StudioDirtyStateBase):
         self.window.save_project_changes()
         loaded = self.window.project_store.load_project(self.project.slug)
         self.assertEqual(loaded.radiation_pattern_frequencies_ghz, [0.3, 1.5])
+        selected = self.window.radiation_selected
+        selected.setCurrentRow(0)
+        selected.setFocus()
+        QTest.keyClick(selected, Qt.Key_Space)
+        self.assertEqual(self.window.selected_radiation_frequencies(), [1.5])
+        self.window.radiation_clear_button.click()
+        self.assertEqual(self.window.radiation_frequencies_arg(), "")
+        self.assertIn("omit radiation patterns", self.window.radiation_frequency_state_label.text())
+        self.window.save_project_changes()
+        self.assertEqual(self.window.project_store.load_project(self.project.slug).radiation_pattern_frequencies_ghz, [])
+        self.window.radiation_defaults_button.click()
+        self.assertIsNone(self.window.radiation_frequencies_arg())
+
+    def test_unavailable_radiation_selection_survives_saving(self) -> None:
+        with mock.patch.object(self.window, "_available_radiation_frequencies", return_value=[5.5]):
+            self.window._set_radiation_frequency_selection([5.5, 6.0])
+            self.assertIn("6 GHz (unavailable)", self.window.radiation_selected.item(1).text())
+            self.assertEqual(self.window.radiation_frequencies_arg(), "5.5")
+            self.window.save_project_changes()
+        loaded = self.window.project_store.load_project(self.project.slug)
+        self.assertEqual(loaded.radiation_pattern_frequencies_ghz, [5.5, 6.0])
+        with mock.patch.object(self.window, "_available_radiation_frequencies", return_value=[5.5, 6.0]):
+            self.window._apply_project(loaded)
+            self.assertEqual(self.window.radiation_frequencies_arg(), "5.5,6")
+            self.assertEqual(self.window.radiation_selected.item(1).text(), "6 GHz")
 
     def test_radiation_frequency_headers_are_cached_until_file_changes(self) -> None:
         ffs_path = Path(self.temp_dir.name) / "cached.ffs"

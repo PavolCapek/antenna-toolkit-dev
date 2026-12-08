@@ -489,6 +489,29 @@ class DatasheetPdfTests(unittest.TestCase):
     def _write_technical_workbook(self, rows: list[tuple[object, object]]) -> None:
         pd.DataFrame(rows).to_excel(self.technical_workbook, sheet_name="Sheet1", index=False, header=False)
 
+    @pytest.mark.export_acceptance
+    def test_empty_radiation_selection_removes_pattern_content_in_bundled_templates(self) -> None:
+        for name in ("Datasheet - RFE.pdf", "Datasheet - Netqui - 1Pol.pdf"):
+            with self.subTest(template=name):
+                template = REPO_ROOT / "Templates" / name
+                build_datasheet_pdf(
+                    self.output_pdf, template, self.extract_workbook, radiation_frequencies_ghz=[],
+                )
+                with fitz.open(self.output_pdf) as output, fitz.open(template) as source:
+                    self.assertEqual(output.page_count, source.page_count)
+                    chart_page = output[1]
+                    text = chart_page.get_text().upper()
+                    self.assertIn("ANTENNA GAIN", text)
+                    self.assertIn("ANTENNA BEAMWIDTH", text)
+                    if "Netqui" in name:
+                        self.assertIn("VSWR", text)
+                    self.assertNotIn("AZIMUTH PATTERN", text)
+                    self.assertNotIn("ELEVATION PATTERN", text)
+                    self.assertNotIn("RADIATION PATTERNS", text)
+                    self.assertNotIn("PORT PATTERN", text)
+                    self.assertFalse(_collect_chart_slots(chart_page))
+                    self.assertTrue(any(drawing.get("fill") == (0, 1, 0) for drawing in chart_page.get_drawings()))
+
     def test_build_replacements_from_workbook(self) -> None:
         replacements = build_replacements_from_workbook(self.extract_workbook)
 

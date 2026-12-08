@@ -140,55 +140,21 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.assertEqual(self.window.theme_selector.currentText(), "Sage")
         self.assertGreaterEqual(QApplication.font().pointSizeF(), 10.0)
 
-    def test_run_options_stay_collapsed_at_compact_and_desktop_widths(self) -> None:
-        with (
-            mock.patch.object(self.window, "_screen_available_height", return_value=1200),
-            mock.patch.object(self.window, "_available_window_width", return_value=1300),
-        ):
-            self.window._update_layout_mode(force=True)
-        self.app.processEvents()
+    def test_generate_keeps_one_build_table_and_console_across_layouts(self) -> None:
+        self.window._show_desk_page(1)
+        for widths, compact, rail in (((1200, 1300), True, 184), ((1440, 1600), False, 218)):
+            with (
+                mock.patch.object(self.window, "_screen_available_height", return_value=widths[0]),
+                mock.patch.object(self.window, "_available_window_width", return_value=widths[1]),
+            ):
+                self.window._update_layout_mode(force=True)
+            self.assertEqual(self.window._compact_layout, compact)
+            self.assertEqual(self.window.desk_rail.width(), rail)
+            self.assertEqual(self.window.desk_build_grid.rowCount(), 5)
+            self.assertEqual(self.window.console_toggle.text(), "Show Console")
+            self.assertGreaterEqual(QApplication.font().pointSizeF(), 10.0)
 
-        self.assertTrue(self.window._compact_layout)
-        self.assertEqual(self.window.desk_rail.width(), 184)
-        self.assertTrue(self.window.quick_actions_card.isHidden())
-        self.assertTrue(self.window.pipeline_details.isHidden())
-        self.assertGreaterEqual(QApplication.font().pointSizeF(), 10.0)
-
-        with (
-            mock.patch.object(self.window, "_screen_available_height", return_value=1440),
-            mock.patch.object(self.window, "_available_window_width", return_value=1600),
-        ):
-            self.window._update_layout_mode(force=True)
-        self.app.processEvents()
-
-        self.assertFalse(self.window._compact_layout)
-        self.assertEqual(self.window.desk_rail.width(), 218)
-        self.assertTrue(self.window.quick_actions_card.isHidden())
-        self.window.desk_options_button.click()
-        self.window.pipeline_details_toggle.click()
-        self.assertFalse(self.window.quick_actions_card.isHidden())
-        self.assertFalse(self.window.pipeline_details.isHidden())
-
-    def test_stage_chip_styles_use_distinct_semantic_colors(self) -> None:
-        ready_style = self.window._stage_chip_style("ready")
-        running_style = self.window._stage_chip_style("running")
-        failed_style = self.window._stage_chip_style("failed")
-        muted_style = self.window._stage_chip_style("muted")
-
-        self.assertIn("rgba(47, 158, 91", ready_style)
-        self.assertIn("rgba(47, 128, 237", running_style)
-        self.assertIn("rgba(214, 69, 69", failed_style)
-        self.assertIn("rgba(102, 117, 138", muted_style)
-        self.assertNotEqual(ready_style, running_style)
-
-    def test_readiness_badge_styles_use_status_colors(self) -> None:
-        ready_style = self.window._readiness_badge_style("ready")
-        warning_style = self.window._readiness_badge_style("warning")
-        blocked_style = self.window._readiness_badge_style("blocked")
-        running_style = self.window._readiness_badge_style("running")
-
-        self.assertIn("rgba(47, 158, 91", ready_style)
-        self.assertIn("rgba(214, 158, 46", warning_style)
-        self.assertIn("rgba(214, 69, 69", blocked_style)
-        self.assertIn("rgba(47, 128, 237", running_style)
-        self.assertNotEqual(ready_style, warning_style)
+    def test_build_states_use_distinct_colors(self) -> None:
+        states = ("ready", "warning", "error", "active")
+        colors = {self.window.desk_state_color(state).name() for state in states}
+        self.assertEqual(len(colors), len(states))

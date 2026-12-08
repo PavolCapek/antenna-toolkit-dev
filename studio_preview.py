@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import fitz
-from PySide6.QtCore import QEvent, QProcess, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QImage, QPixmap
-from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem,
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
@@ -197,110 +195,3 @@ class PdfReview(QWidget):
         pixmap.setDevicePixelRatio(dpr)
         self.paper.setPixmap(pixmap)
         self.paper.resize(pixmap.deviceIndependentSize().toSize())
-
-
-class PlotStylePreview(QWidget):
-    """Render a VSWR sample from the current input and settings using the normal plot CLI."""
-
-    def __init__(self, command_for_output, existing_plot):
-        super().__init__()
-        self._command_for_output = command_for_output
-        self._existing_plot = existing_plot
-        self._temp = TemporaryDirectory(prefix="antenna-plot-preview-")
-        self._file = Path(self._temp.name) / "preview-vswr.svg"
-        self._running_key = None
-        self._loaded_key = None
-        self._stopping = False
-        self._process = QProcess(self)
-        self._process.finished.connect(self._finished)
-        self._process.errorOccurred.connect(self._failed)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.choice = QComboBox(accessibleName="Plot to preview")
-        self.choice.addItems(["VSWR", "Gain (last export)", "Radiation pattern (last export)"])
-        self.choice.currentIndexChanged.connect(self.refresh)
-        layout.addWidget(self.choice)
-        self.graph = QSvgWidget()
-        self.graph.setMinimumHeight(180)
-        self.graph.setMaximumHeight(300)
-        self.graph.setObjectName("deskPaper")
-        self.graph.hide()
-        layout.addWidget(self.graph)
-        self.legend = QSvgWidget()
-        self.legend.setFixedHeight(45)
-        self.legend.setObjectName("deskPaper")
-        self.legend.hide()
-        layout.addWidget(self.legend)
-        self.message = _label("Select a Touchstone file to preview VSWR.")
-        layout.addWidget(self.message)
-        layout.addStretch(1)
-
-    def _render_request(self):
-        args = self._command_for_output(self._file)
-        if not args:
-            return None
-        # The normal VSWR command puts the Touchstone path after the Python and script arguments.
-        try:
-            stat = Path(args[3]).stat()
-        except OSError:
-            return None
-        return (args, stat.st_mtime_ns, stat.st_size)
-
-    def refresh(self) -> None:
-        if self._stopping:
-            return
-        if self.choice.currentIndex():
-            path = self._existing_plot(self.choice.currentIndex())
-            self._load_svg(path, "Generate this plot to preview it here.")
-            return
-        request = self._render_request()
-        if not request:
-            self._load_svg(None, "Select a valid Touchstone file to preview VSWR.")
-            return
-        if self._process.state() != QProcess.NotRunning:
-            return
-        if request == self._loaded_key:
-            self._load_svg(self._file, "Could not preview VSWR. Check the Touchstone file and frequency range.")
-            return
-        self._running_key = request
-        self._load_svg(None, "Rendering VSWR preview…")
-        args = request[0]
-        self._process.start(args[0], args[1:])
-
-    def _load_svg(self, path: Path | None, empty_message: str) -> None:
-        self.legend.hide()
-        if path is not None and path.is_file():
-            self.graph.load(str(path))
-            if self.graph.renderer().isValid():
-                self.graph.renderer().setAspectRatioMode(Qt.KeepAspectRatio)
-                self.graph.show()
-                legend = path.with_name(f"{path.stem}-legend.svg")
-                if legend.is_file():
-                    self.legend.load(str(legend))
-                    if self.legend.renderer().isValid():
-                        self.legend.renderer().setAspectRatioMode(Qt.KeepAspectRatio)
-                        self.legend.show()
-                self.message.setText("Export appearance" if self.choice.currentIndex() == 0 else "Last exported plot")
-                return
-        self.graph.hide()
-        self.message.setText(empty_message)
-
-    def _finished(self, exit_code, _status) -> None:
-        self._loaded_key = self._running_key
-        self._running_key = None
-        if exit_code != 0:
-            self._file.unlink(missing_ok=True)
-        if self._stopping or not self.isVisible():
-            return
-        self.refresh()
-
-    def _failed(self, error) -> None:
-        if self._running_key is not None and error == QProcess.ProcessError.FailedToStart:
-            self._finished(-1, QProcess.CrashExit)
-
-    def stop(self) -> None:
-        self._stopping = True
-        if self._process.state() != QProcess.NotRunning:
-            self._process.kill()
-            self._process.waitForFinished(1000)
-        self._temp.cleanup()

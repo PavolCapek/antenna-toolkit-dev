@@ -90,6 +90,15 @@ class PipelineCommandTests(unittest.TestCase):
         self.assertNotIn("--technical-data-product-id", command)
 
     @pytest.mark.export_acceptance
+    def test_datasheet_command_preserves_explicit_empty_radiation_selection(self) -> None:
+        command = build_datasheet_command(
+            python_executable="python", script_path="datasheet_pdf.py", output_path="out.pdf",
+            template_path="template.pdf", extract_workbook="extract.xlsx",
+            settings=PresetSettings(), radiation_frequencies_ghz=[],
+        )
+        self.assertEqual(command[-2:], ["--radiation-frequencies-ghz", ""])
+
+    @pytest.mark.export_acceptance
     def test_plot_command_uses_typed_settings(self) -> None:
         settings = PresetSettings(
             plot_line_1="#111111",

@@ -134,7 +134,8 @@ def build_datasheet_command(
             str(settings.polar_figure_size),
         ]
     )
-    _append_if_text(args, "--radiation-frequencies-ghz", _radiation_frequencies_arg(radiation_frequencies_ghz))
+    if radiation_frequencies_ghz is not None:
+        args.extend(["--radiation-frequencies-ghz", _radiation_frequencies_arg(radiation_frequencies_ghz)])
     return args
 
 

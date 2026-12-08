@@ -114,15 +114,16 @@ python antenna_toolkit_studio.py
 ### 1. Set up a project
 
 - Create or select a project from the sidebar. A new project can start from defaults or a shared preset.
-- In **Project setup → Sources**, add CST far-field files, set their port labels, and select the Touchstone file and Technical data workbook or Google Sheet.
-- In **Document**, choose the template, worksheet, and radiation pattern frequencies. Use **Processing** and **Plot style** for detailed settings. **Apply preset** previews changes before copying settings into the project.
+- In **Project setup → Sources**, add CST far-field files and set their port labels. Select the Touchstone file and Technical data workbook or Google Sheet in their own sections.
+- In **Document**, choose the template and worksheet, then click frequencies to move them between **Unselected** and **Selected**. An empty selection omits radiation patterns from the PDF. **Project defaults** restores the template's automatic selection.
+- Use **Processing**, **Y-Axis Ranges**, and **Plot style** for detailed settings. **Apply preset** previews changes before copying settings into the project.
 - **Save project** stores the current settings and sources in `Projects\<project>\project.json`.
 
 ### 2. Generate the PDF
 
 - **Generate** lists required steps and explains which outputs can be reused. Select **Generate PDF** to build the datasheet.
-- Open **Run log** to inspect a failure and use **Retry failed step** to resume the build. The last successful PDF remains available during regeneration.
-- **Other run options** contains the full pipeline, standalone stages, and output cleanup.
+- Use **Show Console** to inspect a failure and **Retry failed step** to resume the build. The last successful PDF remains available during regeneration.
+- **Project actions** contains the full pipeline, standalone stages including Compliance, validation, and output cleanup.
 
 ### 3. Review the result
 

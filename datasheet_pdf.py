@@ -53,7 +53,14 @@ from datasheet.tables import (
     resolve_datasheet_tables,
     row_for_fixed_label,
 )
-from datasheet.templates import DatasheetTemplateAdapter, NETQUI_1POL_TEMPLATE_MANIFEST, TemplateChartManifest, TemplateChartSlot
+from datasheet.templates import (
+    DatasheetTemplateAdapter,
+    NETQUI_1POL_TEMPLATE_MANIFEST,
+    NETQUI_TEMPLATE_MANIFEST,
+    RFE_TEMPLATE_MANIFEST,
+    TemplateChartManifest,
+    TemplateChartSlot,
+)
 from datasheet.layouts.netqui_1pol import (
     NETQUI_POLAR_LEGEND_SCALE_CAP,
     NETQUI_SIDE_LEGEND_SCALE_CAP,
@@ -2974,6 +2981,18 @@ def _catalog_slot_asset(
     return None
 
 
+def _order_manifest_chart_slots(
+    ordered_slots: list[ChartSlot], chart_manifest: TemplateChartManifest,
+) -> list[ChartSlot]:
+    if chart_manifest.slot_order == "rows":
+        ordered_slots = [slot for row in _chart_slot_rows(ordered_slots) for slot in row]
+        if any(slot.kind == "radiation_low" for slot in chart_manifest.slots):
+            ordered_slots = _align_netqui_1pol_cartesian_slots(ordered_slots)
+    elif chart_manifest.slot_order == "first_two_then_x" and len(ordered_slots) > 2:
+        ordered_slots = order_chart_slots_first_two_then_x(ordered_slots)
+    return ordered_slots
+
+
 def _build_manifest_chart_replacements(
     page: fitz.Page,
     ordered_slots: list[ChartSlot],
@@ -2982,15 +3001,14 @@ def _build_manifest_chart_replacements(
     chart_manifest: TemplateChartManifest,
     spans: list[TextSpan],
     artifact_manifest: dict[str, object] | None = None,
+    *,
+    omit_radiation: bool = False,
 ) -> list[ChartReplacement]:
-    if chart_manifest.slot_order == "rows":
-        ordered_slots = [slot for row in _chart_slot_rows(ordered_slots) for slot in row]
-        if any(slot.kind == "radiation_low" for slot in chart_manifest.slots):
-            ordered_slots = _align_netqui_1pol_cartesian_slots(ordered_slots)
-    elif chart_manifest.slot_order == "first_two_then_x" and len(ordered_slots) > 2:
-        ordered_slots = order_chart_slots_first_two_then_x(ordered_slots)
+    ordered_slots = _order_manifest_chart_slots(ordered_slots, chart_manifest)
     replacements: list[ChartReplacement] = []
     for slot_spec in chart_manifest.slots:
+        if omit_radiation and slot_spec.asset_key.startswith("polar_"):
+            continue
         if slot_spec.slot_index >= len(ordered_slots):
             if slot_spec.required:
                 raise ValueError(
@@ -4451,6 +4469,35 @@ def _erase_page_rects(page: fitz.Page, rects: list[fitz.Rect]) -> None:
     page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
 
 
+def _erase_template_radiation(
+    page: fitz.Page, slots: list[ChartSlot], chart_manifest: TemplateChartManifest, spans: list[TextSpan],
+) -> None:
+    ordered_slots = _order_manifest_chart_slots(slots, chart_manifest)
+    regions = [
+        ordered_slots[slot.slot_index].rect
+        for slot in chart_manifest.slots
+        if slot.asset_key.startswith("polar_") and slot.slot_index < len(ordered_slots)
+    ]
+    headings = [
+        fitz.Rect(span.bbox) for span in spans
+        if _normalized_span_text(span.text).upper() in {
+            "AZIMUTH PATTERN", "ELEVATION PATTERN", "RADIATION PATTERNS",
+        }
+    ]
+    if not regions and headings:
+        top = min(rect.y0 for rect in headings)
+        used_slots = {slot.slot_index for slot in chart_manifest.slots}
+        regions = [slot.rect for i, slot in enumerate(ordered_slots) if i not in used_slots and slot.rect.y0 > top]
+    regions.extend(headings)
+    regions.extend(_rfe_template_polar_legend_rects(spans))
+    if regions:
+        page.add_redact_annot(_expand_rect(_union_rects(regions), padding=2), fill=(1, 1, 1))
+        page.apply_redactions(
+            images=fitz.PDF_REDACT_IMAGE_REMOVE,
+            graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+        )
+
+
 def _rfe_radiation_slot_pairs(page: fitz.Page, azimuth_slot: ChartSlot, elevation_slot: ChartSlot, count: int) -> list[tuple[fitz.Rect, fitz.Rect]]:
     if count <= 0:
         return []
@@ -4668,7 +4715,7 @@ def _replace_chart_images(
 ) -> None:
     if doc.page_count < 2:
         return
-    if adapter is not None and adapter.chart_layout_mode == "netqui_1pol_placeholder":
+    if adapter is not None and adapter.chart_layout_mode == "netqui_1pol_placeholder" and selected_radiation_frequencies != []:
         if not _replace_netqui_1pol_placeholder_chart_images(
             doc,
             output,
@@ -4706,6 +4753,23 @@ def _replace_chart_images(
                 break
     if page is None:
         raise ValueError("Datasheet template does not contain the expected chart image slots.")
+
+    if selected_radiation_frequencies == []:
+        slots = sorted(_collect_chart_slots(page), key=lambda slot: (slot.rect.y0, slot.rect.x0))
+        spans = _extract_page_spans(page)
+        if chart_manifest is None:
+            manifest = NETQUI_TEMPLATE_MANIFEST if _is_netqui_chart_page(spans, slots) else RFE_TEMPLATE_MANIFEST
+            chart_manifest = manifest.chart_layout
+        replacements = _build_manifest_chart_replacements(
+            page, slots, output, extract_workbook, chart_manifest, spans, artifact_manifest, omit_radiation=True,
+        )
+        _erase_template_radiation(page, slots, chart_manifest, spans)
+        _apply_chart_replacements_to_document(
+            doc, page.number, replacements,
+            cartesian_figure_width=cartesian_figure_width,
+            cartesian_figure_height=cartesian_figure_height,
+        )
+        return
 
     if selected_radiation_frequencies is not None and adapter is not None:
         ordered_slots = sorted(_collect_chart_slots(page), key=lambda slot: (slot.rect.y0, slot.rect.x0, slot.rect.y1, slot.rect.x1))

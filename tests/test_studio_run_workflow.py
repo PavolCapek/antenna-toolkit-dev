@@ -9,6 +9,13 @@ pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
 
 
 class StudioRunWorkflowTests(StudioDirtyStateBase):
+    def build_step(self, label: str) -> tuple[str, str]:
+        grid = self.window.desk_build_grid
+        for row in range(grid.rowCount()):
+            if grid.item(row, 0).text() == label:
+                return grid.item(row, 1).text(), grid.item(row, 2).text()
+        self.fail(f"Build step missing: {label}")
+
     def test_adf_metadata_and_port_labels_reach_workbook_and_needed_runs(self) -> None:
         source = Path(self.temp_dir.name) / "port1.ffs"
         source.write_text("ffs", encoding="ascii")
@@ -151,7 +158,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
 
         self.assertIn("Rerun Workbook before generating plots because the workbook is stale.", messages)
 
-    def test_clear_generated_files_refreshes_ready_stage_pills(self) -> None:
+    def test_clear_generated_files_refreshes_build_steps(self) -> None:
         ffs_path = Path(self.temp_dir.name) / "sample.ffs"
         ffs_path.write_text("ffs", encoding="utf-8")
         self.window._add_ffs_files([str(ffs_path)])
@@ -167,14 +174,14 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
 
         self.window.refresh_derived_paths()
         self.app.processEvents()
-        self.assertEqual(self.window.stage_chip_labels["beam"].text(), "Ready")
+        self.assertEqual(self.build_step("Far-field workbook")[0], "Reuse")
 
         with mock.patch("antenna_toolkit_studio.QMessageBox.question", return_value=QMessageBox.Yes):
             self.window.delete_all_outputs()
         self.app.processEvents()
 
         self.assertFalse(any(output.exists() for output in beam_outputs))
-        self.assertEqual(self.window.stage_chip_labels["beam"].text(), "Waiting")
+        self.assertEqual(self.build_step("Far-field workbook"), ("Rebuild", "Required output is missing"))
 
     def test_needed_rerun_combines_failed_and_stale_with_skip_summary(self) -> None:
         self.window.project_run_state = {
@@ -247,7 +254,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertEqual(self.window._stage_stale_detail("plot"), "App plot styling changed. Rerun Plots only.")
         self.window.refresh_derived_paths()
         self.app.processEvents()
-        self.assertEqual(self.window.stage_status_labels["plot"].text(), "App plot styling changed. Rerun Plots only.")
+        self.assertEqual(self.build_step("Radiation plots"), ("Rebuild", "Generation tools changed"))
 
     def test_successful_plot_and_datasheet_snapshots_include_tool_versions(self) -> None:
         ffs_path = Path(self.temp_dir.name) / "sample.ffs"
@@ -312,47 +319,22 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertEqual(second, [beam_output])
         output_files.assert_called_once()
 
-    def test_pipeline_buttons_include_recovery_action(self) -> None:
-        labels = [button.text() for button in self.window.hero_actions._buttons]
+    def test_project_actions_include_manual_run_and_recovery(self) -> None:
+        labels = [action.text() for action in self.window.project_more_menu.actions()]
+        self.assertIn("Run Full Pipeline", labels)
+        self.assertIn("Run failed/stale only", labels)
+        self.assertIn("Validate project", labels)
+        self.assertIn("Clear generated files", labels)
+        self.assertFalse(self.window.project_run_needed_action.isEnabled())
+        self.assertEqual(self.window.project_run_compliance_action.text(), "Compliance only")
 
-        self.assertEqual(labels, ["Run Full Pipeline", "Run Needed Only", "Clear Generated Files"])
-        self.assertFalse(self.window.btn_run_needed.isHidden())
-        self.assertFalse(self.window.btn_run_needed.isEnabled())
-        self.assertEqual(self.window.btn_validate.parent(), self.window.readiness_card)
-
-    def test_readiness_pane_hides_stale_outputs_action(self) -> None:
-        ffs_path = Path(self.temp_dir.name) / "sample.ffs"
-        s2p_path = Path(self.temp_dir.name) / "sample.s2p"
-        technical_path = Path(self.temp_dir.name) / "technical.xlsx"
-        for path in (ffs_path, s2p_path, technical_path):
-            path.write_text("data", encoding="utf-8")
-        self.window._add_ffs_files([{"path": str(ffs_path), "enabled": True, "port_label": "Port 1"}])
-        self.window._set_touchstone(str(s2p_path))
-        self.window._set_technical_data(str(technical_path))
-
-        with (
-            mock.patch.object(self.window, "_stale_stage_keys", return_value=["plot"]),
-            mock.patch.object(self.window, "_stage_stale_detail", return_value="Plots are stale."),
-            mock.patch.object(self.window, "_latest_failed_stage_key", return_value=""),
-            mock.patch.object(self.window, "has_unsaved_project_changes", return_value=False),
-            mock.patch.object(self.window, "_stage_is_applicable", return_value=True),
-            mock.patch.object(self.window, "_stage_output_exists", return_value=True),
-        ):
-            self.window.refresh_derived_paths()
-            self.app.processEvents()
-
-        self.assertEqual(self.window.readiness_badges["outputs"].text(), "1 stale")
-        self.assertIn("Plots are stale.", self.window.readiness_summary.text())
-        self.assertFalse(self.window.readiness_action.isVisible())
-
-    def test_readiness_pane_offers_to_open_inputs(self) -> None:
-        with mock.patch.object(self.window, "has_unsaved_project_changes", return_value=False):
-            self.window.refresh_derived_paths()
-            self.app.processEvents()
-
-        self.assertIn("Add far-field files", self.window.readiness_summary.text())
-        self.assertEqual(self.window.readiness_action.text(), "Open Inputs")
-        self.assertFalse(self.window.readiness_action.isHidden())
+    def test_generate_banner_offers_to_open_sources(self) -> None:
+        self.window._show_desk_page(1)
+        self.assertIn("Add far-field files", self.window.desk_run_detail.text())
+        self.assertEqual(self.window.desk_run_action.text(), "Fix input")
+        self.window.desk_run_action.click()
+        self.assertEqual(self.window.desk_pages.currentIndex(), 0)
+        self.assertEqual(self.window.workflow_tabs.tabText(self.window.workflow_tabs.currentIndex()), "Sources")
 
     def test_run_readiness_shares_full_and_stage_preflight_blockers(self) -> None:
         root = Path(self.temp_dir.name)
@@ -368,13 +350,15 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
 
         stage_keys = studio_module.FULL_PIPELINE_STAGE_KEYS
         blockers = self.window._run_preflight_messages(stage_keys)
-        self.assertEqual(self.window.readiness_summary.text(), "\n".join(blockers))
+        self.assertEqual(self.window.desk_run_detail.text(), "\n".join(blockers))
         self.assertIn("compliance frequency window", blockers[0])
-        self.assertFalse(self.window.btn_full.isEnabled())
-        self.assertFalse(self.window.stage_rerun_buttons["beam"].isEnabled())
-        self.assertFalse(self.window.stage_rerun_buttons["compliance"].isEnabled())
-        self.assertTrue(self.window.stage_rerun_buttons["vswr"].isEnabled())
-        self.assertEqual(self.window.readiness_action.text(), "Open Processing")
+        self.assertFalse(self.window.project_run_full_action.isEnabled())
+        self.assertFalse(self.window.project_run_beam_action.isEnabled())
+        self.assertFalse(self.window.project_run_compliance_action.isEnabled())
+        self.assertTrue(self.window.project_run_vswr_action.isEnabled())
+        self.assertEqual(self.window.desk_run_action.text(), "Fix input")
+        self.window.desk_run_action.click()
+        self.assertEqual(self.window.workflow_tabs.tabText(self.window.workflow_tabs.currentIndex()), "Processing")
         with mock.patch("antenna_toolkit_studio.QMessageBox.warning") as warning:
             self.window.run_full()
         self.assertIn(blockers[0], warning.call_args.args[2])
@@ -382,68 +366,22 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.window.compliance_fmax.setValue(7.0)
         self.window.flush_derived_paths_refresh()
         self.assertEqual(self.window._run_preflight_messages(stage_keys), [])
-        self.assertTrue(self.window.btn_full.isEnabled())
-        self.assertTrue(self.window.stage_rerun_buttons["beam"].isEnabled())
+        self.assertTrue(self.window.project_run_full_action.isEnabled())
+        self.assertTrue(self.window.project_run_beam_action.isEnabled())
 
         self.window._set_touchstone("")
-        self.assertFalse(self.window.btn_full.isEnabled())
-        self.assertTrue(self.window.stage_rerun_buttons["compliance"].isEnabled())
-        self.assertFalse(self.window.stage_rerun_buttons["datasheet"].isEnabled())
+        self.assertFalse(self.window.project_run_full_action.isEnabled())
+        self.assertTrue(self.window.project_run_compliance_action.isEnabled())
+        self.assertFalse(self.window.project_run_datasheet_action.isEnabled())
 
-    def test_pipeline_stage_list_gates_actions_by_output_state(self) -> None:
-        expected_stages = {"beam", "compliance", "extract", "datasheet", "plot", "vswr"}
-        self.assertEqual(set(self.window.stage_open_buttons.keys()), expected_stages)
-        self.assertEqual(set(self.window.stage_timestamp_labels.keys()), expected_stages)
-        self.assertEqual(set(self.window.stage_chip_labels.keys()), expected_stages)
-        self.assertEqual(set(self.window.stage_more_buttons.keys()), expected_stages)
-
-        with (
-            mock.patch.object(self.window, "_stage_output_exists", return_value=False),
-            mock.patch.object(self.window, "_stage_output_any_exists", return_value=False),
-            mock.patch.object(self.window, "_stage_is_applicable", return_value=True),
-        ):
+    def test_stage_cleanup_actions_are_available_for_existing_outputs(self) -> None:
+        actions = self.window.project_stage_cleanup_actions
+        self.assertEqual(set(actions), {"beam", "compliance", "extract", "datasheet", "plot", "vswr"})
+        self.assertFalse(any(action.isEnabled() for action in actions.values()))
+        with mock.patch.object(self.window, "_stage_output_any_exists", side_effect=lambda key: key == "beam"):
             self.window.refresh_derived_paths()
-            self.app.processEvents()
-            self.assertTrue(all(button.isHidden() for button in self.window.stage_open_buttons.values()))
-            self.assertTrue(all(not button.isEnabled() for button in self.window.stage_rerun_buttons.values()))
-            self.assertTrue(all(not button.isHidden() for button in self.window.stage_rerun_buttons.values()))
-            self.assertTrue(all(not button.isHidden() for button in self.window.stage_more_buttons.values()))
-            self.assertTrue(all(not button.isEnabled() for button in self.window.stage_more_buttons.values()))
-            self.assertTrue(all(not action.isEnabled() for action in self.window.stage_reveal_actions.values()))
-            self.assertTrue(all(not action.isEnabled() for action in self.window.stage_delete_actions.values()))
-
-        with (
-            mock.patch.object(self.window, "_stage_output_exists", side_effect=lambda stage_key: stage_key == "beam"),
-            mock.patch.object(self.window, "_stage_output_any_exists", side_effect=lambda stage_key: stage_key == "beam"),
-            mock.patch.object(self.window, "_stage_is_applicable", return_value=True),
-        ):
-            self.window.refresh_derived_paths()
-            self.app.processEvents()
-            self.assertFalse(self.window.stage_open_buttons["beam"].isHidden())
-            self.assertTrue(self.window.stage_open_buttons["beam"].isEnabled())
-            self.assertTrue(self.window.stage_more_buttons["beam"].isEnabled())
-            self.assertTrue(self.window.stage_reveal_actions["beam"].isEnabled())
-            self.assertTrue(self.window.stage_delete_actions["beam"].isEnabled())
-            self.assertTrue(self.window.stage_open_buttons["extract"].isHidden())
-            self.assertFalse(self.window.stage_more_buttons["extract"].isEnabled())
-            self.assertFalse(self.window.stage_reveal_actions["extract"].isEnabled())
-            self.assertFalse(self.window.stage_delete_actions["extract"].isEnabled())
-            self.assertTrue(self.window.stage_open_buttons["datasheet"].isHidden())
-            self.assertTrue(self.window.stage_open_buttons["plot"].isHidden())
-            self.assertTrue(self.window.stage_open_buttons["vswr"].isHidden())
-
-        with (
-            mock.patch.object(self.window, "_stage_output_exists", return_value=False),
-            mock.patch.object(self.window, "_stage_output_any_exists", return_value=False),
-            mock.patch.object(self.window, "_stage_is_applicable", side_effect=lambda stage_key: stage_key != "vswr"),
-        ):
-            self.window.refresh_derived_paths()
-            self.app.processEvents()
-            self.assertTrue(self.window.stage_rerun_buttons["vswr"].isHidden())
-            self.assertTrue(self.window.stage_more_buttons["vswr"].isHidden())
-            self.assertEqual(self.window.stage_status_labels["vswr"].text(), "Not configured for this project.")
-            self.assertEqual(self.window.stage_timestamp_labels["vswr"].text(), "Generated: not applicable")
-            self.assertEqual(self.window.stage_chip_labels["vswr"].text(), "Off")
+        self.assertTrue(actions["beam"].isEnabled())
+        self.assertFalse(actions["plot"].isEnabled())
 
     @pytest.mark.export_acceptance
     def test_run_full_queues_datasheet_stage(self) -> None:
@@ -645,13 +583,11 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.app.processEvents()
         self.window.flush_derived_paths_refresh()
 
-        self.assertEqual(self.window.stage_status_labels["beam"].text(), "Running (2/5 | Processing sample.ffs)")
-        self.assertEqual(self.window.stage_timestamp_labels["beam"].text(), "Generated: in progress")
-        self.assertEqual(self.window.stage_chip_labels["beam"].text(), "Running")
+        self.assertEqual(self.build_step("Far-field workbook"), ("Running", "2/5 | Processing sample.ffs"))
         self.assertEqual(self.window.busy.maximum(), 100)
         self.assertEqual(self.window.busy.value(), 20)
         self.assertFalse(self.window.btn_cancel.isHidden())
-        self.assertFalse(self.window.readiness_action.isVisible())
+        self.assertFalse(not self.window.desk_run_action.isHidden())
 
     def test_progress_bar_is_indeterminate_until_stage_reports_numeric_progress(self) -> None:
         with mock.patch.object(self.window.proc, "enqueue"):
@@ -800,5 +736,5 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertEqual(self.window._live_run_total_stages, 0)
         self.assertEqual(self.window._live_run_completed_stages, 0)
         self.assertEqual(self.window._stage_state("beam").get("status"), "cancelled")
-        self.assertNotIn("running", self.window.stage_status_labels["beam"].text().lower())
+        self.assertNotIn("running", self.build_step("Far-field workbook")[0].lower())
         self.assertTrue(self.window.btn_cancel.isHidden())

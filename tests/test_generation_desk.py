@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 
 from studio_dirty_state_base import StudioDirtyStateBase
 from studio_run import DATASHEET_STAGES
+from studio_runtime import GoogleSheetDownloadError
 
 
 pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
@@ -59,6 +60,31 @@ class GenerationDeskTests(StudioDirtyStateBase):
 
         assert [key for key, _args in enqueue.call_args.args[0]] == ["plot", "datasheet"]
 
+    def test_manual_compliance_appears_in_the_single_build_table(self) -> None:
+        self.configure_sources()
+        window = self.window
+        with mock.patch.object(window.proc, "enqueue") as enqueue:
+            window.project_run_compliance_action.trigger()
+        command = enqueue.call_args.args[0]
+        assert window.desk_build_grid.rowCount() == 6
+        assert window.desk_build_grid.item(1, 0).text() == "Standards compliance"
+        assert window.desk_build_grid.item(1, 1).text() == "Waiting"
+        window.on_proc_step_started(command, "Compliance")
+        assert window.desk_build_grid.item(1, 1).text() == "Running"
+        window.on_proc_step_finished(command, 0, None)
+        assert window.desk_build_grid.item(1, 1).text() == "Done"
+        assert "compliance" not in window.datasheet_build_plan()
+
+    def test_preparation_failure_is_reported_in_console_and_banner(self) -> None:
+        self.configure_sources()
+        with mock.patch.object(
+            self.window, "prepare_technical_data_workbook", side_effect=GoogleSheetDownloadError("Invalid workbook"),
+        ):
+            self.window.run_desk_datasheet()
+        assert "Invalid workbook" in self.window.console.toPlainText()
+        assert self.window.desk_headline.text() == "Could not start generation"
+        assert self.window.desk_run_action.text() == "Retry failed step"
+
     def test_source_controls_and_selected_worksheet_persist(self) -> None:
         workbook = self.configure_sources()
         pd.DataFrame([["Product ID", "AT"]]).to_excel(workbook, sheet_name="Technical Data", header=False, index=False)
@@ -66,7 +92,9 @@ class GenerationDeskTests(StudioDirtyStateBase):
         source_row = self.window.desk_sources.item(0, 0)
         source_row.setCheckState(Qt.Unchecked)
         assert not self.window.selected_ffs()
-        assert not self.window.desk_sources.item(1, 0).flags() & Qt.ItemIsUserCheckable
+        assert self.window.desk_sources.rowCount() == 1
+        assert self.window.s2p_field.text().endswith("AT.s2p")
+        assert self.window.desk_touchstone_state.text() == "Ready"
         index = self.window.technical_sheet_combo.findData("Technical Data")
         self.window.technical_sheet_combo.setCurrentIndex(index)
         self.window.technical_sheet_combo.activated.emit(index)

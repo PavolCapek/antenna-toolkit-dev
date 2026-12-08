@@ -125,10 +125,9 @@ class StudioRunMixin:
             return
         self._desk_run_project = self.active_project_slug
         self._desk_run_plan = plan
+        self._desk_manual_steps.clear()
         self._desk_completed_steps.clear()
         self._desk_start_error = ""
-        self._desk_log.clear()
-        self.desk_log_button.setChecked(False)
         self._preparing_desk_run = True
         self._desk_cancel_preparation = False
         google_source = self.selected_technical_data() if self.technical_data_is_google_sheet() else ""
@@ -161,8 +160,7 @@ class StudioRunMixin:
                     self.statusBar().currentMessage() or "Check the selected inputs and try again."
                 )
             if self._desk_start_error:
-                self._desk_log.appendPlainText(self._desk_start_error)
-                self.desk_log_button.setChecked(True)
+                self.log(self._desk_start_error, color="#ff8a80")
         finally:
             self._preparing_desk_run = False
             self._clear_run_start_feedback_if_idle()
@@ -305,8 +303,6 @@ class StudioRunMixin:
             self.console.appendHtml(f'<pre style="color:{color}; margin:0">{safe}</pre>')
         else:
             self.console.appendPlainText(text)
-        if channel and self._desk_run_project == self.active_project_slug and self._desk_run_plan:
-            self._desk_log.appendPlainText(text.rstrip())
         self.console.moveCursor(QTextCursor.End)
         if channel:
             self._line_count = getattr(self, "_line_count", 0) + text.count("\n")
@@ -410,8 +406,7 @@ class StudioRunMixin:
         return ""
 
     def _enqueue_stage(self, stage_key: str, args: list[str]) -> None:
-        if not (self.proc.running_cmd or self.proc.queue or self._pending_stage_keys or self._current_stage_key):
-            self._clear_live_run_progress()
+        self._record_enqueued_steps([stage_key])
         self._pending_stage_keys.append(stage_key)
         self._live_run_total_stages += 1
         self.proc.enqueue(args)
@@ -421,12 +416,26 @@ class StudioRunMixin:
         commands = [(stage_key, args) for stage_key, args in stage_commands if args]
         if not commands:
             return
-        if not (self.proc.running_cmd or self.proc.queue or self._pending_stage_keys or self._current_stage_key):
-            self._clear_live_run_progress()
-        self._pending_stage_keys.extend(stage_key for stage_key, _args in commands)
+        keys = [stage_key for stage_key, _args in commands]
+        self._record_enqueued_steps(keys)
+        self._pending_stage_keys.extend(keys)
         self._live_run_total_stages += len(commands)
         self.proc.enqueue_many([args for _stage_key, args in commands])
         self.refresh_derived_paths()
+
+    def _record_enqueued_steps(self, keys: list[str]) -> None:
+        idle = not (self.proc.running_cmd or self.proc.queue or self._pending_stage_keys or self._current_stage_key)
+        if idle:
+            self._clear_live_run_progress()
+        if self._preparing_desk_run:
+            return
+        if idle:
+            self._desk_run_project = self.active_project_slug
+            self._desk_run_plan.clear()
+            self._desk_manual_steps.clear()
+            self._desk_completed_steps.clear()
+            self._desk_start_error = ""
+        self._desk_manual_steps.extend(key for key in keys if key not in self._desk_manual_steps)
 
     def cancel_run(self) -> None:
         if self._preparing_desk_run and not (self.proc.running_cmd or self.proc.queue):
@@ -462,29 +471,6 @@ class StudioRunMixin:
             return
         open_in_file_manager(target)
 
-    def reveal_stage_output(self, stage_key: str) -> None:
-        if not self._stage_output_any_exists(stage_key):
-            self.status("Generate that output first")
-            return
-        target = self._stage_output_target(stage_key)
-        folder = target if stage_key == "plot" else target.parent
-        open_in_file_manager(folder)
-
-    def rerun_stage(self, stage_key: str) -> None:
-        callbacks = {
-            "beam": self.run_beam,
-            "compliance": self.run_compliance,
-            "extract": self.run_extract,
-            "datasheet": self.run_datasheet,
-            "plot": self.run_plot,
-            "vswr": self.run_vswr,
-        }
-        callback = callbacks.get(stage_key)
-        if callback is None:
-            self.status("That stage cannot be rerun")
-            return
-        callback()
-
     def _enqueue_stage_run_sequence(
         self, stage_keys: list[str], *, batch: bool = False, prepared_workbook: str | None = None,
     ) -> bool:
@@ -493,6 +479,8 @@ class StudioRunMixin:
             try:
                 technical_data_workbook = self.prepare_technical_data_workbook()
             except GoogleSheetDownloadError as exc:
+                if not batch:
+                    self.log(str(exc), color="#ff8a80")
                 self.status(str(exc))
                 return False
         settings = self.current_preset_settings()
@@ -685,13 +673,11 @@ class StudioRunMixin:
             stage_state["snapshot"] = self._current_stage_snapshot(stage_key)
             self.project_run_state["last_success_at"] = finished_at
             self._append_history("succeeded", stage_key)
-            if self._desk_run_project == self.active_project_slug and stage_key in self._desk_run_plan:
+            if self._desk_run_project == self.active_project_slug:
                 self._desk_completed_steps.add(stage_key)
         else:
             stage_state["status"] = "failed"
             self._append_history("failed", stage_key, exit_code=int(exit_code))
-            if self._desk_run_project == self.active_project_slug and stage_key in self._desk_run_plan:
-                self.desk_log_button.setChecked(True)
         self.save_active_project()
         self.refresh_derived_paths()
 
@@ -818,6 +804,7 @@ class StudioRunMixin:
         try:
             technical_data_workbook = self.prepare_technical_data_workbook()
         except GoogleSheetDownloadError as exc:
+            self.log(str(exc), color="#ff8a80")
             self.status(str(exc))
             return
         settings = self.current_preset_settings()
@@ -873,6 +860,7 @@ class StudioRunMixin:
             technical_data_workbook = self.prepare_technical_data_workbook()
         except GoogleSheetDownloadError as exc:
             self._clear_run_start_feedback_if_idle()
+            self.log(str(exc), color="#ff8a80")
             self.status(str(exc))
             return
 
