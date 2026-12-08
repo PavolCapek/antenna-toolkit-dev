@@ -21,8 +21,8 @@ This Windows PySide6 app processes CST far-field `.ffs` exports and Touchstone `
 
 ## Proposed datasheet UI
 
-- The design review explored three concepts. The single workspace groups source files, template and PDF output on one screen. Guided setup walks new projects through source files, document settings and generation. PDF-first review makes the last generated document the main view and explains when it is out of date.
-- The recommended starting point is the single workspace. Show blockers next to the affected input, keep **Generate PDF** visible, and schedule only the dependencies needed to produce the PDF. Keep processing, plot styling, compliance and diagnostics available under advanced controls. Show Google sign-in only when a Google Sheet is selected. The concepts are awaiting selection.
+- The latest mockups use dark mode and keep more project detail visible. **Datasheet Workbench** shows a source table with port labels, document settings, readiness and the last PDF. **Generation Desk** explains which build steps run and which outputs are reused. **Document Review** provides a PDF viewer with page thumbnails and a settings inspector.
+- The recommended direction is the Workbench as the default screen, with Generation Desk details during runs and Document Review available from the result. Keep **Generate PDF** visible and schedule only the dependencies needed for the PDF. Show blockers beside affected inputs, offer guided setup for incomplete projects, and show Google sign-in when a Google Sheet is selected. Processing, plot styling, compliance and diagnostics remain accessible. The mockups are awaiting selection.
 
 ## Verification
 
