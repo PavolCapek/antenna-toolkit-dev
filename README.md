@@ -36,6 +36,12 @@ It generates:
   Builds the extracted-data workbook
 - [Launch Antenna Toolkit Studio.cmd](/C:/Users/capek/OneDrive/Documents/Git/antenna-toolkit-dev/Launch%20Antenna%20Toolkit%20Studio.cmd)
   Double-click launcher for the Studio GUI
+- `Input data/Far-field/`
+  Local CST far-field exports (`.ffs`)
+- `Input data/Touchstone/`
+  Local Touchstone S-parameter files (`.s1p` and `.s2p`)
+- `Input data/`
+  Local Technical Data workbooks. Git ignores the input folder and its contents.
 - `Projects/`
   Generated per-project workspaces with `project.json` and outputs
 
@@ -131,7 +137,7 @@ python antenna_toolkit_studio.py
 
 The GUI displays workspace-relative paths where possible, for example:
 
-- `Input data\SH60WB_Horizontal.ffs`
+- `Input data\Far-field\SH60WB_Horizontal.ffs`
 - `Projects\SH60WB\SH60WB.xlsx`
 
 Internally, the app resolves these to real absolute filesystem paths before running the scripts.
@@ -241,13 +247,13 @@ measurement report or regulatory certification.
 Generate workbook from `.ffs`:
 
 ```powershell
-python beamwidth_xlsx.py "Projects\SH60WB\SH60WB.xlsx" "Input data\SH60WB_Horizontal.ffs" "Input data\SH60WB_Vertical.ffs" --smooth 5 --theta-window 8
+python beamwidth_xlsx.py "Projects\SH60WB\SH60WB.xlsx" "Input data\Far-field\SH60WB_Horizontal.ffs" "Input data\Far-field\SH60WB_Vertical.ffs" --smooth 5 --theta-window 8
 ```
 
 Generate the ETSI/FCC compliance workbook:
 
 ```powershell
-python compliance_report.py "Projects\SH60WB\SH60WB-compliance.xlsx" "Input data\SH60WB_Horizontal.ffs" "Input data\SH60WB_Vertical.ffs"
+python compliance_report.py "Projects\SH60WB\SH60WB-compliance.xlsx" "Input data\Far-field\SH60WB_Horizontal.ffs" "Input data\Far-field\SH60WB_Vertical.ffs"
 ```
 
 The CLI still accepts `--fmin` and `--fmax` when an explicitly filtered report is needed.
@@ -264,7 +270,7 @@ python plot.py "Projects\SH60WB\SH60WB.xlsx" --out-dir "Projects\SH60WB" --fmin 
 Generate VSWR plot:
 
 ```powershell
-python plot_vswr.py "Input data\SH60WB.s2p" --output "Projects\SH60WB\SH60WB_vswr.svg" --fmin 4.8 --fmax 6.2 --x-step 0.2 --legend-labels "Port A,Port B"
+python plot_vswr.py "Input data\Touchstone\SH60WB.s2p" --output "Projects\SH60WB\SH60WB_vswr.svg" --fmin 4.8 --fmax 6.2 --x-step 0.2 --legend-labels "Port A,Port B"
 ```
 
 Generate datasheet PDF:
@@ -278,4 +284,3 @@ python datasheet_pdf.py "Projects\SH60WB\SH60WB_datasheet.pdf" --template "Datas
 - Studio project names are explicit and persistent
 - Missing output directories are created automatically
 - The x-axis lower bound is kept inside the selected frequency window instead of expanding below `fmin`
-- The sample files in `Input data/` can be used as a reference test case

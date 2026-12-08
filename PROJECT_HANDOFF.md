@@ -2,7 +2,7 @@
 
 ## Setup
 
-This Windows PySide6 app processes CST far-field `.ffs` exports and Touchstone `.s1p`/`.s2p` files. Create a `.venv`, install `requirements.txt` plus `PySide6` and `pytest`, then run `.venv\Scripts\python.exe antenna_toolkit_studio.py`. Keep CST exports in `Input data/Far-field/`, Touchstone files in `Input data/Touchstone/`, and local Technical Data workbooks in `Input data/`. Project outputs are under `Projects/`. Local inputs and projects may need to be supplied separately on a new machine.
+This Windows PySide6 app processes CST far-field `.ffs` exports and Touchstone `.s1p`/`.s2p` files. Create a `.venv`, install `requirements.txt` plus `PySide6` and `pytest`, then run `.venv\Scripts\python.exe antenna_toolkit_studio.py`. Create `Input data/Far-field/` for CST exports and `Input data/Touchstone/` for S-parameter files. Keep local Technical Data workbooks directly in `Input data/`. Git ignores `Input data/` and `Projects/`. Restore the original input files separately when transferring saved projects to a new checkout.
 
 ## Pipeline
 
