@@ -1146,371 +1146,20 @@ class HelpWindow(QWidget):
         super().closeEvent(event)
 
 
-class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
-    def __init__(self):
-        super().__init__()
-        self.setWindowTitle(APP_TITLE)
-        self.resize(1460, 920)
-        self.store = Persist(STATE_FILE)
-        self.project_store = ProjectStore(THIS_DIR)
-        self.proc = Proc(self)
-        self._closing_app = False
-        self._loading_project = False
-        self._applying_preset_values = False
-        self._suppress_ffs_item_change = False
-        self._project_radiation_frequencies: list[float] | None = None
-        self._ffs_frequency_cache: dict[str, tuple[int, int, list[float]]] = {}
-        self._refresh_cache: dict[str, object] = {}
-        self._refresh_cache_enabled = False
-        self._refresh_timer = QTimer(self)
-        self._refresh_timer.setSingleShot(True)
-        self._refresh_timer.setInterval(75)
-        self._refresh_timer.timeout.connect(self.refresh_derived_paths)
-        self._run_cancelled = False
-        self._preparing_desk_run = False
-        self._desk_cancel_preparation = False
-        self._desk_download = None
-        self._technical_sheet_override = ""
-        self._technical_sheet_source: tuple[Path, int, int] | None = None
-        self._technical_sheet_names: list[str] = []
-        self._current_stage_key = ""
-        self._pending_stage_keys: list[str] = []
-        self._live_run_total_stages = 0
-        self._live_run_completed_stages = 0
-        self._live_stage_progress_key = ""
-        self._live_stage_progress_current = 0
-        self._live_stage_progress_total = 0
-        self._live_stage_progress_label = ""
-        self._loaded_project_schema_version = CURRENT_PROJECT_SCHEMA_VERSION
-        self._saved_project_signature = ""
-        self._reverting_project_selection = False
-        self._suppress_project_selection_prompt = False
-        self.active_project_slug = ""
-        self.active_project_name = ""
-        self.preset_store = PresetFileStore(preset_storage_dir(STATE_FILE), legacy_preset_storage_dirs(STATE_FILE))
-        self.global_presets: dict[str, dict[str, object]] = self.preset_store.migrate_from_state(self.store)
-        self.project_active_preset = ""
-        self.project_legacy_presets: dict[str, dict[str, Any]] = {}
-        self.project_run_state: dict[str, object] = {}
-        self._compact_layout = False
-        self._scroll_page_layouts: list[QVBoxLayout] = []
-        self.theme = str(self.store.get("theme", "dark")).lower() if self.store.get("generation_desk_theme") else "dark"
-        if self.theme not in THEME_LABELS:
-            self.theme = "light"
-        self._build_ui()
-        self._apply_style()
-        self._reset_to_default_state(clear_persisted_project=False)
-        self.refresh_project_list(select_slug=str(self.store.get("active_project", "")).strip())
-        self._restore_geometry()
-        self._update_layout_mode(force=True)
-        self.store.set("theme", self.theme)
-        self.store.set("generation_desk_theme", True)
+class ReusableSettingsForms:
+    """Shared forms for the effective project settings and an independent preset draft."""
 
-    def _build_ui(self):
-        root = QWidget()
-        root_lay = QVBoxLayout(root)
-        self.root_lay = root_lay
-        root_lay.setContentsMargins(0, 0, 0, 0)
-        root_lay.setSpacing(0)
-        self.setMinimumSize(820, 560)
-
-        self.console_toggle = QPushButton()
-        self.console_toggle.setObjectName("ghostButton")
-        self.console_toggle.setCheckable(True)
-        self.console_toggle.clicked.connect(self.toggle_console)
-        self.help_button = QPushButton()
-        self.help_button.setObjectName("ghostButton")
-        self.help_button.setCheckable(True)
-        self.help_button.clicked.connect(self.toggle_help)
-        self.theme_selector = QComboBox()
-        self.theme_selector.setObjectName("themeSelector")
-        for theme_key, theme_label in THEME_OPTIONS:
-            self.theme_selector.addItem(theme_label, theme_key)
-        self.theme_selector.currentIndexChanged.connect(self.on_theme_selected)
-        self.console_toggle.setToolTip("Show or hide the separate output console window.")
-        self.help_button.setToolTip("Show or hide the separate help window.")
-        self.theme_selector.setToolTip("Choose a studio theme.")
-        self.btn_cancel = QPushButton("Cancel Run")
-        self.btn_cancel.setObjectName("ghostButton")
-        self.btn_cancel.clicked.connect(self.cancel_run)
-        self.btn_cancel.setToolTip("Stop the current run and clear queued stages.")
-        self.btn_cancel.hide()
-        self.run_info = detail("Idle")
-        self.busy = QProgressBar()
-        self.busy.hide()
-        self.busy.setRange(0, 0)
-        self.busy.setTextVisible(False)
-        self.project_combo = QComboBox()
-        self.project_combo.currentIndexChanged.connect(self.on_project_selected)
-        self.project_combo.setToolTip("Select the active project.")
-        self.project_save_button = QPushButton("Save project")
-        self.project_save_button.clicked.connect(self.save_project_changes)
-        self.project_save_button.setToolTip("Save the inputs and settings used by this project.")
-        self.project_more_button = QToolButton()
-        self.project_more_button.setText("Project actions")
-        self.project_more_button.setPopupMode(QToolButton.InstantPopup)
-        self.project_more_button.setToolTip("More project actions.")
-        self.project_more_menu = QMenu(self.project_more_button)
-        self.project_more_menu.addAction("New project…", self.create_project)
-        self.project_more_menu.addSeparator()
-        self.project_rename_action = self.project_more_menu.addAction("Rename project", self.edit_project)
-        self.project_duplicate_action = self.project_more_menu.addAction("Duplicate project", self.duplicate_project)
-        self.project_delete_action = self.project_more_menu.addAction("Delete project", self.delete_project)
-        self.project_more_menu.addSeparator()
-        self.project_run_full_action = self.project_more_menu.addAction("Run Full Pipeline", self.run_full)
-        self.project_run_menu = self.project_more_menu.addMenu("Run stage")
-        self.project_run_beam_action = self.project_run_menu.addAction("Workbook only", self.run_beam)
-        self.project_run_compliance_action = self.project_run_menu.addAction("Compliance only", self.run_compliance)
-        self.project_run_extract_action = self.project_run_menu.addAction("Extract data", self.run_extract)
-        self.project_run_datasheet_action = self.project_run_menu.addAction("Datasheet only", self.run_datasheet)
-        self.project_run_plot_action = self.project_run_menu.addAction("Plots only", self.run_plot)
-        self.project_run_vswr_action = self.project_run_menu.addAction("VSWR only", self.run_vswr)
-        self.project_more_menu.addSeparator()
-        self.project_run_needed_action = self.project_more_menu.addAction("Run failed/stale only", self.run_needed_outputs)
-        self.project_validate_action = self.project_more_menu.addAction("Validate project", self.validate_project)
-        self.project_more_menu.addSeparator()
-        self.project_import_action = self.project_more_menu.addAction("Import bundle", self.import_project_bundle)
-        self.project_export_action = self.project_more_menu.addAction("Export bundle", self.export_project_bundle)
-        self.project_more_menu.addSeparator()
-        self.project_delete_outputs_action = self.project_more_menu.addAction("Clear generated files", self.delete_all_outputs)
-        stage_cleanup = self.project_more_menu.addMenu("Clear stage outputs")
-        self.project_stage_cleanup_actions = {
-            key: stage_cleanup.addAction(label, lambda key=key: self.delete_stage_output(key))
-            for key, label in STAGE_DEFINITIONS
-        }
-        self.project_open_folder_action = self.project_more_menu.addAction("Open project folder", lambda: open_in_file_manager(self.project_results_dir()))
-        self.project_more_button.setMenu(self.project_more_menu)
-        self.project_name = detail("No project selected")
-        self.project_save_state_indicator = HoverDiffIndicator("No project selected")
-        self.project_save_state_indicator.setObjectName("saveStateIndicator")
-
-        self.workflow_tabs = QTabWidget()
-        self.workflow_tabs.setObjectName("workflowTabs")
-        self.workflow_tabs.setDocumentMode(True)
-        self.workflow_tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        run_scroll, _run_page, run_lay = self._make_scroll_page()
-        inputs_scroll, _inputs_page, inputs_lay = self._make_scroll_page()
-        processing_scroll, _processing_page, processing_lay = self._make_scroll_page()
-        ranges_scroll, _ranges_page, ranges_lay = self._make_scroll_page()
-        style_scroll, _style_page, style_lay = self._make_scroll_page()
-        document_scroll, _document_page, document_lay = self._make_scroll_page()
-        output_scroll, _output_page, output_lay = self._make_scroll_page()
-        self.build_desk_generate(run_lay)
-        run_lay.addStretch(1)
-        self.build_desk_outputs(output_lay)
-        output_lay.addStretch(1)
-
-        preset_card = Card("Shared presets", "Presets")
-        self.preset_card = preset_card
-        preset_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        preset_help = QLabel("Use a shared preset as a starting point for project settings.")
-        preset_help.setWordWrap(True)
-        preset_help.setObjectName("helper")
-        self.preset_help_label = preset_help
-        preset_card.body.addWidget(preset_help)
-        self.preset_combo = QComboBox()
-        self.preset_combo.currentIndexChanged.connect(self._update_preset_action_state)
-        self.preset_combo.setToolTip("Select a shared preset to preview or manage.")
-        preset_card.body.addWidget(self.preset_combo)
-        self.preset_state_label = QLabel("Project edits are saved with Save project.")
-        self.preset_state_label.setObjectName("helper")
-        self.preset_state_label.setWordWrap(True)
-        self.preset_state_label.setTextFormat(Qt.TextFormat.PlainText)
-        preset_card.body.addWidget(self.preset_state_label)
-        self.preset_apply_button = QPushButton("Preview and apply…")
-        self.preset_apply_button.clicked.connect(self.preview_and_apply_preset)
-        preset_card.body.addWidget(self.preset_apply_button)
-        self.preset_new_button = QPushButton("Save as preset…")
-        self.preset_new_button.clicked.connect(self.create_preset)
-        self.preset_new_button.setToolTip("Save a new shared preset using this project's reusable settings.")
-        self.preset_more_button = QToolButton()
-        self.preset_more_button.setText("More")
-        self.preset_more_button.setPopupMode(QToolButton.InstantPopup)
-        self.preset_more_button.setToolTip("More preset actions.")
-        self.preset_more_menu = QMenu(self.preset_more_button)
-        self.preset_update_action = self.preset_more_menu.addAction("Update shared preset…", self.save_preset)
-        self.preset_rename_action = self.preset_more_menu.addAction("Rename preset", self.rename_preset)
-        self.preset_delete_action = self.preset_more_menu.addAction("Delete preset", self.delete_preset)
-        self.preset_more_menu.addSeparator()
-        self.preset_import_action = self.preset_more_menu.addAction("Import presets", self.import_presets)
-        self.preset_export_action = self.preset_more_menu.addAction("Export presets", self.export_presets)
-        self.preset_more_button.setMenu(self.preset_more_menu)
-        preset_actions = ResponsiveButtonPanel(max_columns=2, min_button_width=145)
-        self.preset_actions = preset_actions
-        preset_actions.set_buttons([self.preset_new_button, self.preset_more_button])
-        preset_card.body.addWidget(preset_actions)
-        ffs_card = Card("Far-field files")
-        self.ffs_card = ffs_card
-        ffs_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        helper = QLabel("Drop CST far-field files here, or add them with the file picker.")
-        helper.setWordWrap(True)
-        helper.setObjectName("helper")
-        ffs_card.body.addWidget(helper)
-        self.ffs_list = DropList(self._add_ffs_files)
-        self.ffs_list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.ffs_list.setMinimumHeight(170)
-        self.ffs_list.setToolTip("Add one or more CST far-field export files (.ffs). Their names drive project-name deduction.")
-        self.ffs_list.itemChanged.connect(self.on_ffs_item_changed)
-        self.ffs_list.itemSelectionChanged.connect(self._update_ffs_action_state)
-        ffs_card.body.addWidget(self.ffs_list)
-        self.ffs_list.hide()
-        ffs_card.body.addWidget(self.build_desk_sources(self._add_ffs_files), 1)
-        self.ffs_port_editor = QWidget()
-        ffs_label_row = QHBoxLayout(self.ffs_port_editor)
-        ffs_label_row.setContentsMargins(0, 0, 0, 0)
-        self.ffs_port_label_field = QLineEdit()
-        self.ffs_port_label_field.setPlaceholderText("blank, H, V, Port 1, +45...")
-        self.ffs_port_label_field.setToolTip("Legend label for the selected far-field file. Leave blank for no prefix on single-port plots.")
-        self.ffs_port_label_field.setEnabled(False)
-        self.ffs_port_label_field.textEdited.connect(self.update_selected_ffs_port_label)
-        ffs_label_row.addWidget(QLabel("Selected port label"))
-        ffs_label_row.addWidget(self.ffs_port_label_field, 1)
-        ffs_card.body.addWidget(self.ffs_port_editor)
-        self.ffs_port_editor.hide()
-        self.add_ffs_button = QPushButton("Add far-field files…"); self.add_ffs_button.clicked.connect(self.add_ffs)
-        self.add_ffs_button.setToolTip("Browse for CST far-field export files to include in this project.")
-        ffs_card.header.addWidget(self.add_ffs_button)
-        self.ffs_actions = QToolButton()
-        self.ffs_actions.setText("Far-field actions")
-        self.ffs_actions.setPopupMode(QToolButton.InstantPopup)
-        ffs_menu = QMenu(self.ffs_actions)
-        self.remove_ffs_action = ffs_menu.addAction("Remove selected", self.remove_ffs)
-        self.ffs_up_action = ffs_menu.addAction("Move selected up", self.move_ffs_up)
-        self.ffs_down_action = ffs_menu.addAction("Move selected down", self.move_ffs_down)
-        ffs_menu.addSeparator()
-        self.clear_ffs_action = ffs_menu.addAction("Clear far-field files", self.clear_ffs)
-        self.ffs_actions.setMenu(ffs_menu)
-
-        radiation_card = Card("Radiation pattern frequencies", "Datasheet")
-        self.radiation_frequency_card = radiation_card
-        radiation_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        radiation_help = QLabel("Click a frequency to move it to the other list.")
-        radiation_help.setWordWrap(True)
-        radiation_help.setObjectName("helper")
-        radiation_card.body.addWidget(radiation_help)
-        frequencies_row = QHBoxLayout()
-        self.radiation_unselected = FrequencyList("Unselected frequencies")
-        self.radiation_selected = FrequencyList("Selected frequencies")
-        for label, frequencies in (
-            ("Unselected", self.radiation_unselected), ("Selected", self.radiation_selected),
-        ):
-            column = QVBoxLayout()
-            column.addWidget(heading(label))
-            column.addWidget(frequencies)
-            frequencies.transfer.connect(
-                lambda value, side=frequencies: self._transfer_radiation_frequency(value, side)
-            )
-            frequencies_row.addLayout(column, 1)
-        radiation_card.body.addLayout(frequencies_row)
-        self.radiation_frequency_state_label = QLabel("Add far-field files to populate available frequencies.")
-        self.radiation_frequency_state_label.setObjectName("helper")
-        self.radiation_frequency_state_label.setWordWrap(True)
-        radiation_card.body.addWidget(self.radiation_frequency_state_label)
-        self.radiation_defaults_button = QPushButton("Project defaults"); self.radiation_defaults_button.clicked.connect(self.select_default_radiation_frequencies)
-        self.radiation_select_all_button = QPushButton("Select all"); self.radiation_select_all_button.clicked.connect(self.select_all_radiation_frequencies)
-        self.radiation_clear_button = QPushButton("Clear selection"); self.radiation_clear_button.clicked.connect(self.clear_radiation_frequencies)
-        radiation_actions = ResponsiveButtonPanel(max_columns=3, min_button_width=110)
-        self.radiation_actions = radiation_actions
-        radiation_actions.set_buttons([self.radiation_defaults_button, self.radiation_select_all_button, self.radiation_clear_button])
-        radiation_card.body.addWidget(radiation_actions)
-
-        touchstone_card = Card("Touchstone file")
-        self.s2p_field = QLineEdit("")
-        self.s2p_field.setPlaceholderText("Select a .s1p or .s2p file")
-        self.s2p_field.setReadOnly(True)
-        self.s2p_field.setToolTip("Detected or manually selected Touchstone file used for the VSWR plot (.s1p or .s2p).")
-        touchstone_card.body.addWidget(self.s2p_field)
-        self.desk_touchstone_state = detail()
-        touchstone_card.body.addWidget(self.desk_touchstone_state)
-        self.select_s2p_button = QPushButton("Change Touchstone…"); self.select_s2p_button.clicked.connect(self.browse_s2p)
-        self.select_s2p_button.setToolTip("Choose the Touchstone file to use for VSWR.")
-        self.clear_s2p_action = QPushButton("Clear")
-        self.clear_s2p_action.clicked.connect(self.clear_s2p)
-        self.open_s2p_action = QPushButton("Open")
-        self.open_s2p_action.clicked.connect(
-            lambda: open_in_file_manager(resolve_workspace_path(self.s2p_field.text()))
-        )
-        touchstone_actions = QHBoxLayout()
-        for button in (self.select_s2p_button, self.open_s2p_action, self.clear_s2p_action):
-            touchstone_actions.addWidget(button)
-        touchstone_actions.addStretch(1)
-        touchstone_card.body.addLayout(touchstone_actions)
-        ffs_card.body.addWidget(self.ffs_actions, 0, Qt.AlignLeft)
-
-        technical_data_card = Card("Technical data")
-        technical_data_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        self.technical_data_mode = QTabBar()
-        self.technical_data_mode.addTab("Excel workbook")
-        self.technical_data_mode.addTab("Google Sheet")
-        self.technical_data_mode.setExpanding(False)
-        technical_data_card.body.addWidget(self.technical_data_mode)
-        self.technical_data_field = QLineEdit("")
-        self.technical_data_field.setReadOnly(True)
-        self.technical_data_field.setToolTip("Technical Data workbook used to populate datasheet placeholders and the Technical Data table.")
-        self.desk_technical_issue = detail()
-        self.desk_technical_issue.setObjectName("deskWarning")
-        technical_data_card.body.addWidget(self.desk_technical_issue)
-        self.desk_technical_mode_note = detail()
-        technical_data_card.body.addWidget(self.desk_technical_mode_note)
-        technical_data_card.body.addWidget(self.technical_data_field)
-        self.select_technical_data_button = QPushButton("Choose workbook…"); self.select_technical_data_button.clicked.connect(self.browse_technical_data)
-        self.select_technical_data_button.setObjectName("primaryButton")
-        self.google_sheet_technical_data_button = QPushButton("Use Google Sheet"); self.google_sheet_technical_data_button.clicked.connect(self.use_google_sheet_technical_data)
-        self.google_credentials_button = QPushButton("Google Sign In"); self.google_credentials_button.clicked.connect(self.configure_google_sheet_credentials)
-        self.open_technical_data_button = QPushButton("Open source"); self.open_technical_data_button.clicked.connect(self.open_technical_data_source)
-        self.select_technical_data_button.setToolTip("Choose the Excel workbook containing Antenna Name, Product ID, and Technical Data rows.")
-        self.google_sheet_technical_data_button.setToolTip("Use a private Google Sheet as the Technical Data source. It will be downloaded as XLSX on each datasheet run.")
-        self.google_credentials_button.setToolTip("Select OAuth client credentials and sign in to Google for private Sheet downloads.")
-        self.open_technical_data_button.setToolTip("Open the selected Technical Data workbook or Google Sheet.")
-        technical_data_actions = QHBoxLayout()
-        for button in (
-            self.select_technical_data_button,
-            self.google_sheet_technical_data_button,
-            self.google_credentials_button,
-            self.open_technical_data_button,
-        ):
-            technical_data_actions.addWidget(button)
-        technical_data_actions.addStretch(1)
-        technical_data_card.body.addLayout(technical_data_actions)
-        self.technical_data_mode.currentChanged.connect(self._sync_technical_data_mode)
-        self._sync_technical_data_mode()
-        inputs_left = QWidget()
-        inputs_left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        inputs_left_layout = QVBoxLayout(inputs_left)
-        inputs_left_layout.setContentsMargins(0, 0, 0, 0)
-        inputs_left_layout.setSpacing(12)
-        inputs_left_layout.addWidget(ffs_card)
-        inputs_left_layout.addWidget(touchstone_card)
-        inputs_left_layout.addWidget(technical_data_card)
-        inputs_panel = ResponsiveInputsPanel(main_min_width=520, side_width=400)
-        self.inputs_panel = inputs_panel
-        inputs_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        source_aside, aside_layout = desk_panel("Datasheet readiness")
-        self.desk_source_checks = [detail() for _ in range(4)]
-        for label in self.desk_source_checks:
-            aside_layout.addWidget(label)
-        self.desk_active_preset = detail()
-        aside_layout.addWidget(heading("Shared preset"))
-        aside_layout.addWidget(self.desk_active_preset)
-        manage_presets = QPushButton("Manage presets")
-        manage_presets.setCheckable(True)
-        manage_presets.toggled.connect(preset_card.setVisible)
-        aside_layout.addWidget(manage_presets)
-        aside_layout.addWidget(preset_card)
-        preset_card.hide()
-        aside_layout.addStretch(1)
-        inputs_panel.set_cards(inputs_left, source_aside)
-        inputs_lay.addWidget(inputs_panel)
-        inputs_lay.addStretch(1)
+    def _build_reusable_settings_pages(self, tabs: QTabWidget) -> None:
+        processing_scroll, _, processing_lay = self._make_scroll_page()
+        ranges_scroll, _, ranges_lay = self._make_scroll_page()
+        style_scroll, _, style_lay = self._make_scroll_page()
+        pdf_scroll, _, pdf_lay = self._make_scroll_page()
 
         self.beam_smooth = NoWheelSpinBox(); self.beam_smooth.setRange(1, 99); self.beam_smooth.setValue(int(self.store.get("smooth", 5))); self.beam_smooth.valueChanged.connect(lambda v: self.store.set("smooth", int(v)))
         self.theta_window = TrimmedDoubleSpinBox(); self.theta_window.setRange(0.0, 90.0); self.theta_window.setDecimals(6); self.theta_window.setSingleStep(0.5); self.theta_window.setValue(float(self.store.get("theta", 8.0))); self.theta_window.valueChanged.connect(lambda v: self.store.set("theta", float(v)))
         self.adf_manufacturer = QLineEdit(str(self.store.get("adf_manufacturer", "")))
         self.adf_manufacturer.setPlaceholderText("UNKNOWN when blank")
         self.adf_manufacturer.textChanged.connect(lambda v: self.store.set("adf_manufacturer", v))
-        self.adf_model = QLineEdit(str(self.store.get("adf_model", "")))
-        self.adf_model.setPlaceholderText("Project name when blank")
-        self.adf_model.textChanged.connect(lambda v: self.store.set("adf_model", v))
         self.plot_smooth = NoWheelSpinBox(); self.plot_smooth.setRange(1, 99); self.plot_smooth.setValue(int(self.store.get("smooth2", 5))); self.plot_smooth.valueChanged.connect(lambda v: self.store.set("smooth2", int(v)))
         shared_xstep = self.store.get("shared_xstep", self.store.get("xstep", self.store.get("vswr_xstep", 0.2)))
         shared_fmin = self.store.get("shared_fmin", self.store.get("plot_fmin", self.store.get("vswr_fmin", 0.0)))
@@ -1583,7 +1232,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             "Maximum frequency included in the compliance calculation and ADF envelope, in GHz (inclusive). Use 0 for no upper bound.",
         )
         add_form_row(compliance_form, "ADF manufacturer", self.adf_manufacturer, "Antenna manufacturer written into the ADF envelope export.")
-        add_form_row(compliance_form, "ADF model", self.adf_model, "Antenna model written into the ADF envelope export. Leave blank to use the project name.")
         compliance_card.body.addLayout(compliance_form)
         sector_fields = QWidget()
         sector_form = QFormLayout(sector_fields)
@@ -1810,8 +1458,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.datasheet_template_combo.currentIndexChanged.connect(self.on_datasheet_template_selected)
         self.pdf_metadata_author = QLineEdit(str(self.store.get("pdf_metadata_author", DEFAULT_PDF_METADATA_AUTHOR)))
         self.pdf_metadata_author.textChanged.connect(lambda v: self.store.set("pdf_metadata_author", v))
-        self.technical_sheet_combo = QComboBox()
-        self.technical_sheet_combo.activated.connect(self._select_technical_sheet)
         metadata_form = QFormLayout()
         metadata_form.setContentsMargins(0, 0, 0, 0)
         metadata_form.setHorizontalSpacing(10)
@@ -1819,33 +1465,26 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         metadata_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         metadata_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         add_form_row(metadata_form, "Template", self.datasheet_template_combo, "PDF template used as the datasheet export style.")
-        add_form_row(metadata_form, "Technical data sheet", self.technical_sheet_combo, "Worksheet used to populate the datasheet specifications.")
         add_form_row(metadata_form, "PDF author", self.pdf_metadata_author, "Author value written into the exported PDF metadata.")
         metadata_card.body.addLayout(metadata_form)
 
-        processing_panel = ResponsiveCardPanel(max_columns=2, min_card_width=320)
-        self.processing_panel = processing_panel
-        processing_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        processing_panel.set_cards([frequency_card, compliance_card, workbook_card])
+        self.processing_panel = ResponsiveCardPanel(max_columns=2, min_card_width=350)
+        self.processing_panel.set_cards([
+            self._settings_column(frequency_card, workbook_card),
+            self._settings_column(compliance_card),
+        ])
         self.ranges_panel = ResponsiveCardPanel(max_columns=2, min_card_width=320)
         self.ranges_panel.set_cards([gain_range_card, beamwidth_range_card, efficiency_range_card, vswr_range_card])
-        processing_lay.addWidget(processing_panel)
+        processing_lay.addWidget(self.processing_panel)
         processing_lay.addStretch(1)
         ranges_lay.addWidget(self.ranges_panel)
         ranges_lay.addStretch(1)
 
         self.colors_panel = ResponsiveCardPanel(max_columns=2, min_card_width=430)
-        style_columns = []
-        for cards in ((plot_color_card, cartesian_metrics_card, legend_card),
-                      (polar_color_card, polar_metrics_card, beam_colors)):
-            column = QWidget()
-            column_layout = QVBoxLayout(column)
-            column_layout.setContentsMargins(0, 0, 0, 0)
-            for card in cards:
-                column_layout.addWidget(card)
-            column_layout.addStretch(1)
-            style_columns.append(column)
-        self.colors_panel.set_cards(style_columns)
+        self.colors_panel.set_cards([
+            self._settings_column(plot_color_card, cartesian_metrics_card, legend_card),
+            self._settings_column(polar_color_card, polar_metrics_card, beam_colors),
+        ])
         style_lay.addWidget(self.colors_panel)
         reset_style = QPushButton("Reset plot style")
         reset_style.clicked.connect(self._reset_desk_plot_style)
@@ -1858,59 +1497,27 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             selector.next_btn.hide()
             selector.swatch.hide()
 
-        document_form = QWidget()
-        document_form_layout = QVBoxLayout(document_form)
-        document_form_layout.setContentsMargins(0, 0, 0, 0)
-        document_form_layout.addWidget(metadata_card)
-        document_form_layout.addWidget(radiation_card)
-        document_form_layout.addStretch(1)
-        document_aside, document_aside_layout = desk_panel("Datasheet output")
-        self.desk_document_filename = heading("Datasheet PDF")
-        self.desk_document_filename.setWordWrap(True)
-        self.desk_document_summary = detail()
-        document_aside_layout.addWidget(self.desk_document_filename)
-        document_aside_layout.addWidget(self.desk_document_summary)
-        review_steps = QPushButton("Review build steps")
-        review_steps.setObjectName("primaryButton")
-        review_steps.clicked.connect(lambda: self._show_desk_page(1))
-        document_aside_layout.addWidget(review_steps)
-        document_aside_layout.addStretch(1)
-        document_columns = ResponsiveInputsPanel(main_min_width=435, side_width=310)
-        document_columns.set_cards(document_form, document_aside)
-        document_lay.addWidget(document_columns)
-        document_lay.addStretch(1)
+        pdf_lay.addWidget(metadata_card)
+        pdf_lay.addStretch(1)
 
-        self.workflow_tabs.addTab(inputs_scroll, "Sources")
-        self.workflow_tabs.addTab(document_scroll, "Document")
-        self.workflow_tabs.addTab(processing_scroll, "Processing")
-        self.workflow_tabs.addTab(ranges_scroll, "Y-Axis Ranges")
-        self.workflow_tabs.addTab(style_scroll, "Plot style")
-        self.build_desk_shell(root_lay, run_scroll, output_scroll)
-        self.setCentralWidget(root)
+        for page, title in (
+            (processing_scroll, "Processing"),
+            (ranges_scroll, "Y-Axis Ranges"),
+            (style_scroll, "Plot style"),
+            (pdf_scroll, "PDF settings"),
+        ):
+            tabs.addTab(page, title)
 
-        self.console_window = ConsoleWindow(self, self.store)
-        self.console = self.console_window.console
-        self.help_window = HelpWindow(self, self.store)
-        self._set_console_visible(False, persist=False)
-        self._set_help_visible(False, persist=False)
-
-        self._bind_project_persistence()
-        self.refresh_preset_list()
-        self._sync_theme_selector()
-        self._sync_console_toggle()
-        self._sync_help_toggle()
-        tab_name = self.store.get("desk_setup_tab_name")
-        if not tab_name:
-            legacy = ("Sources", "Document", "Processing", "Plot style")
-            index = self.store.get("desk_setup_tab", 0)
-            tab_name = legacy[index] if isinstance(index, int) and 0 <= index < len(legacy) else "Sources"
-        restore_index = next(
-            (index for index in range(self.workflow_tabs.count()) if self.workflow_tabs.tabText(index) == tab_name),
-            0,
-        )
-        self.workflow_tabs.setCurrentIndex(restore_index)
-        self.workflow_tabs.currentChanged.connect(self.on_tab_changed)
-        self.on_tab_changed(restore_index)
+    @staticmethod
+    def _settings_column(*cards: QWidget) -> QWidget:
+        column = QWidget()
+        layout = QVBoxLayout(column)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        for card in cards:
+            layout.addWidget(card)
+        layout.addStretch(1)
+        return column
 
     def _make_scroll_page(self) -> tuple[QScrollArea, QWidget, QVBoxLayout]:
         content = QWidget()
@@ -1924,22 +1531,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         scroll.setWidget(content)
         return scroll, content, layout
-
-    def _select_workflow_tab(self, title: str) -> None:
-        for index in range(self.workflow_tabs.count()):
-            if self.workflow_tabs.tabText(index) == title:
-                self.workflow_tabs.setCurrentIndex(index)
-                self._show_desk_page(0)
-                return
-
-    def _show_inputs_tab(self) -> None:
-        self._select_workflow_tab("Sources")
-
-    def _show_processing_tab(self) -> None:
-        self._select_workflow_tab("Processing")
-
-    def _show_document_tab(self) -> None:
-        self._select_workflow_tab("Document")
 
     def _datasheet_template_label(self, filename: str) -> str:
         stem = Path(str(filename or "")).stem.strip()
@@ -1995,8 +1586,663 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
 
     def on_datasheet_template_selected(self, *_args) -> None:
         self.store.set("datasheet_template", self.selected_datasheet_template_name())
-        self._mark_project_dirty()
-        self.refresh_radiation_frequency_list()
+
+    def selected_pdf_metadata_author(self) -> str:
+        return self.pdf_metadata_author.text().strip()
+
+    def _reset_desk_plot_style(self) -> None:
+        defaults = default_preset_settings()
+        self.apply_preset_values({
+            key: value for key, value in defaults.items()
+            if key.startswith(("cartesian_", "polar_", "plot_line_"))
+            or key.endswith(("_legend_labels", "db_color"))
+            or key in {"grid_color", "rings", "angle", "clip"}
+        })
+
+    def collect_preset_values(self) -> dict[str, object]:
+        return PresetSettings.from_mapping({
+            "smooth": int(self.beam_smooth.value()),
+            "theta": float(self.theta_window.value()),
+            "adf_manufacturer": self.adf_manufacturer.text().strip(),
+            "smooth2": int(self.plot_smooth.value()),
+            "shared_xstep": float(self.shared_xstep.value()),
+            "shared_fmin": float(self.shared_fmin.value()),
+            "shared_fmax": float(self.shared_fmax.value()),
+            "shared_xlog": bool(self.shared_xlog.isChecked()),
+            "gain_ymin": float(self.gain_ymin.value()),
+            "gain_ymax": float(self.gain_ymax.value()),
+            "gain_y_step": float(self.gain_y_step.value()),
+            "beamwidth_ymin": float(self.beamwidth_ymin.value()),
+            "beamwidth_ymax": float(self.beamwidth_ymax.value()),
+            "beamwidth_y_step": float(self.beamwidth_y_step.value()),
+            "beam_eff_ymin": float(self.beam_eff_ymin.value()),
+            "beam_eff_ymax": float(self.beam_eff_ymax.value()),
+            "beam_eff_y_step": float(self.beam_eff_y_step.value()),
+            "vswr_ymin": float(self.vswr_ymin.value()),
+            "vswr_ymax": float(self.vswr_ymax.value()),
+            "vswr_ystep": float(self.vswr_ystep.value()),
+            "vswr_smooth": int(self.vswr_smooth.value()),
+            "compliance_fmin": float(self.compliance_fmin.value()),
+            "compliance_fmax": float(self.compliance_fmax.value()),
+            "compliance_omit_angle_range": self.compliance_omit_angle_range.text().strip(),
+            "compliance_sector_width": float(self.compliance_sector_width.value()),
+            "compliance_sector_center": float(self.compliance_sector_center.value()),
+            "grid_color": self.plot_grid.color(),
+            "cartesian_grid_line_width": float(self.cartesian_grid_line_width.value()),
+            "polar_grid_line_width": float(self.polar_grid_line_width.value()),
+            "cartesian_line_width": float(self.cartesian_line_width.value()),
+            "cartesian_figure_width": float(self.cartesian_figure_width.value()),
+            "cartesian_figure_height": float(self.cartesian_figure_height.value()),
+            "polar_figure_size": float(self.polar_figure_size.value()),
+            "polar_line_width": float(self.polar_line_width.value()),
+            "cartesian_font_size": float(self.cartesian_font_size.value()),
+            "polar_font_size": float(self.polar_font_size.value()),
+            "cartesian_legend_font_size": float(self.cartesian_legend_font_size.value()),
+            "polar_legend_font_size": float(self.polar_legend_font_size.value()),
+            "plot_line_1": self.plot_line1.color(),
+            "plot_line_2": self.plot_line2.color(),
+            "polar_azimuth_line_1_color": self.polar_azimuth_line1.color(),
+            "polar_azimuth_line_1_style": self.polar_azimuth_line1.style(),
+            "polar_azimuth_line_2_color": self.polar_azimuth_line2.color(),
+            "polar_azimuth_line_2_style": self.polar_azimuth_line2.style(),
+            "polar_elevation_line_1_color": self.polar_elevation_line1.color(),
+            "polar_elevation_line_1_style": self.polar_elevation_line1.style(),
+            "polar_elevation_line_2_color": self.polar_elevation_line2.color(),
+            "polar_elevation_line_2_style": self.polar_elevation_line2.style(),
+            "beamwidth_3db_color": self.beamwidth_3db_color.color(),
+            "beamwidth_6db_color": self.beamwidth_6db_color.color(),
+            "beamwidth_10db_color": self.beamwidth_10db_color.color(),
+            "gain_legend_labels": self.gain_legend_labels.text().strip(),
+            "beamwidth_legend_labels": self.beamwidth_legend_labels.text().strip(),
+            "beam_eff_legend_labels": self.beam_eff_legend_labels.text().strip(),
+            "vswr_legend_labels": self.vswr_legend_labels.text().strip(),
+            "datasheet_template": self.selected_datasheet_template_name(),
+            "pdf_metadata_author": self.selected_pdf_metadata_author(),
+            "rings": self.rings.text().strip(),
+            "angle": int(self.angle_step.value()),
+            "clip": float(self.clip_db.value()),
+        }).to_dict()
+
+    def _apply_preset_values_unchecked(self, values: dict[str, object]) -> None:
+        def value_or_legacy(primary: str, legacy: str) -> object | None:
+            if primary in values:
+                return values[primary]
+            if legacy in values:
+                return values[legacy]
+            return None
+
+        if "smooth" in values: self.beam_smooth.setValue(int(values["smooth"]))
+        if "theta" in values: self.theta_window.setValue(float(values["theta"]))
+        if "adf_manufacturer" in values: self.adf_manufacturer.setText(str(values["adf_manufacturer"]))
+        if "smooth2" in values: self.plot_smooth.setValue(int(values["smooth2"]))
+        if "shared_xstep" in values: self.shared_xstep.setValue(float(values["shared_xstep"]))
+        if "shared_fmin" in values: self.shared_fmin.setValue(float(values["shared_fmin"]))
+        if "shared_fmax" in values: self.shared_fmax.setValue(float(values["shared_fmax"]))
+        if "shared_xlog" in values: self.shared_xlog.setChecked(bool(values["shared_xlog"]))
+        if "gain_ymin" in values: self.gain_ymin.setValue(float(values["gain_ymin"]))
+        if "gain_ymax" in values: self.gain_ymax.setValue(float(values["gain_ymax"]))
+        if "gain_y_step" in values: self.gain_y_step.setValue(float(values["gain_y_step"]))
+        if "beamwidth_ymin" in values: self.beamwidth_ymin.setValue(float(values["beamwidth_ymin"]))
+        if "beamwidth_ymax" in values: self.beamwidth_ymax.setValue(float(values["beamwidth_ymax"]))
+        if "beamwidth_y_step" in values: self.beamwidth_y_step.setValue(float(values["beamwidth_y_step"]))
+        if "beam_eff_ymin" in values: self.beam_eff_ymin.setValue(float(values["beam_eff_ymin"]))
+        if "beam_eff_ymax" in values: self.beam_eff_ymax.setValue(float(values["beam_eff_ymax"]))
+        if "beam_eff_y_step" in values: self.beam_eff_y_step.setValue(float(values["beam_eff_y_step"]))
+        if "vswr_ymin" in values: self.vswr_ymin.setValue(float(values["vswr_ymin"]))
+        if "vswr_ymax" in values: self.vswr_ymax.setValue(float(values["vswr_ymax"]))
+        if "vswr_ystep" in values: self.vswr_ystep.setValue(float(values["vswr_ystep"]))
+        if "vswr_smooth" in values: self.vswr_smooth.setValue(int(values["vswr_smooth"]))
+        if "compliance_fmin" in values: self.compliance_fmin.setValue(float(values["compliance_fmin"]))
+        if "compliance_fmax" in values: self.compliance_fmax.setValue(float(values["compliance_fmax"]))
+        if "compliance_omit_angle_range" in values: self.compliance_omit_angle_range.setText(str(values["compliance_omit_angle_range"]))
+        if "compliance_sector_width" in values: self.compliance_sector_width.setValue(float(values["compliance_sector_width"]))
+        if "compliance_sector_center" in values: self.compliance_sector_center.setValue(float(values["compliance_sector_center"]))
+        if "grid_color" in values: self.plot_grid.set_color(str(values["grid_color"]))
+        cartesian_grid_line_width = value_or_legacy("cartesian_grid_line_width", "plot_grid_line_width")
+        if cartesian_grid_line_width is not None: self.cartesian_grid_line_width.setValue(float(cartesian_grid_line_width))
+        polar_grid_line_width = value_or_legacy("polar_grid_line_width", "plot_grid_line_width")
+        if polar_grid_line_width is not None: self.polar_grid_line_width.setValue(float(polar_grid_line_width))
+        cartesian_line_width = value_or_legacy("cartesian_line_width", "plot_line_width")
+        if cartesian_line_width is not None: self.cartesian_line_width.setValue(float(cartesian_line_width))
+        if "cartesian_figure_width" in values: self.cartesian_figure_width.setValue(float(values["cartesian_figure_width"]))
+        if "cartesian_figure_height" in values: self.cartesian_figure_height.setValue(float(values["cartesian_figure_height"]))
+        if "polar_figure_size" in values: self.polar_figure_size.setValue(float(values["polar_figure_size"]))
+        polar_line_width = value_or_legacy("polar_line_width", "plot_line_width")
+        if polar_line_width is not None: self.polar_line_width.setValue(float(polar_line_width))
+        cartesian_font_size = value_or_legacy("cartesian_font_size", "plot_font_size")
+        if cartesian_font_size is not None: self.cartesian_font_size.setValue(float(cartesian_font_size))
+        polar_font_size = value_or_legacy("polar_font_size", "plot_font_size")
+        if polar_font_size is not None: self.polar_font_size.setValue(float(polar_font_size))
+        cartesian_legend_font_size = value_or_legacy("cartesian_legend_font_size", "plot_legend_font_size")
+        if cartesian_legend_font_size is not None: self.cartesian_legend_font_size.setValue(float(cartesian_legend_font_size))
+        polar_legend_font_size = value_or_legacy("polar_legend_font_size", "plot_legend_font_size")
+        if polar_legend_font_size is not None: self.polar_legend_font_size.setValue(float(polar_legend_font_size))
+        if "plot_line_1" in values: self.plot_line1.set_color(str(values["plot_line_1"]))
+        if "plot_line_2" in values: self.plot_line2.set_color(str(values["plot_line_2"]))
+        if "polar_azimuth_line_1_color" in values or "plot_line_1" in values:
+            self.polar_azimuth_line1.set_color(str(values.get("polar_azimuth_line_1_color", values.get("plot_line_1"))))
+        if "polar_azimuth_line_2_color" in values or "plot_line_2" in values:
+            self.polar_azimuth_line2.set_color(str(values.get("polar_azimuth_line_2_color", values.get("plot_line_2"))))
+        if "polar_elevation_line_1_color" in values or "plot_line_1" in values:
+            self.polar_elevation_line1.set_color(str(values.get("polar_elevation_line_1_color", values.get("plot_line_1"))))
+        if "polar_elevation_line_2_color" in values or "plot_line_2" in values:
+            self.polar_elevation_line2.set_color(str(values.get("polar_elevation_line_2_color", values.get("plot_line_2"))))
+        if "polar_azimuth_line_1_style" in values: self.polar_azimuth_line1.set_style(str(values["polar_azimuth_line_1_style"]))
+        if "polar_azimuth_line_2_style" in values: self.polar_azimuth_line2.set_style(str(values["polar_azimuth_line_2_style"]))
+        if "polar_elevation_line_1_style" in values: self.polar_elevation_line1.set_style(str(values["polar_elevation_line_1_style"]))
+        if "polar_elevation_line_2_style" in values: self.polar_elevation_line2.set_style(str(values["polar_elevation_line_2_style"]))
+        if "beamwidth_3db_color" in values: self.beamwidth_3db_color.set_color(str(values["beamwidth_3db_color"]))
+        if "beamwidth_6db_color" in values: self.beamwidth_6db_color.set_color(str(values["beamwidth_6db_color"]))
+        if "beamwidth_10db_color" in values: self.beamwidth_10db_color.set_color(str(values["beamwidth_10db_color"]))
+        if "gain_legend_labels" in values: self.gain_legend_labels.setText(str(values["gain_legend_labels"]))
+        if "beamwidth_legend_labels" in values: self.beamwidth_legend_labels.setText(str(values["beamwidth_legend_labels"]))
+        if "beam_eff_legend_labels" in values: self.beam_eff_legend_labels.setText(str(values["beam_eff_legend_labels"]))
+        if "vswr_legend_labels" in values: self.vswr_legend_labels.setText(str(values["vswr_legend_labels"]))
+        if "datasheet_template" in values:
+            self.refresh_datasheet_template_options(str(values["datasheet_template"]))
+            self.store.set("datasheet_template", self.selected_datasheet_template_name())
+        if "pdf_metadata_author" in values: self.pdf_metadata_author.setText(str(values["pdf_metadata_author"]))
+        if "rings" in values: self.rings.setText(str(values["rings"]))
+        if "angle" in values: self.angle_step.setValue(int(values["angle"]))
+        if "clip" in values: self.clip_db.setValue(float(values["clip"]))
+
+class PresetDraftStore:
+    """In-memory values for widget bindings while a shared preset is being edited."""
+
+    def __init__(self, changed):
+        self._values: dict[str, object] = {}
+        self._changed = changed
+
+    def get(self, key: str, default=None):
+        return self._values.get(key, default)
+
+    def set(self, key: str, value: object) -> None:
+        if self._values.get(key) != value:
+            self._values[key] = value
+            self._changed()
+
+
+class PresetEditor(ReusableSettingsForms, QTabWidget):
+    edited = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setDocumentMode(True)
+        self._scroll_page_layouts = []
+        self.store = PresetDraftStore(self.edited.emit)
+        self._build_reusable_settings_pages(self)
+
+    def apply_preset_values(self, values: dict[str, object]) -> None:
+        self._apply_preset_values_unchecked(values)
+        self.edited.emit()
+
+    def load(self, values: dict[str, object]) -> None:
+        with QSignalBlocker(self):
+            self._apply_preset_values_unchecked(PresetSettings.from_mapping(values).to_dict())
+
+    def values(self) -> dict[str, object]:
+        values = self.collect_preset_values()
+        values.pop("adf_model")
+        return values
+
+
+class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForms, QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_TITLE)
+        self.resize(1460, 920)
+        self.store = Persist(STATE_FILE)
+        self.project_store = ProjectStore(THIS_DIR)
+        self.proc = Proc(self)
+        self._closing_app = False
+        self._loading_project = False
+        self._applying_preset_values = False
+        self._suppress_ffs_item_change = False
+        self._project_radiation_frequencies: list[float] | None = None
+        self._ffs_frequency_cache: dict[str, tuple[int, int, list[float]]] = {}
+        self._refresh_cache: dict[str, object] = {}
+        self._refresh_cache_enabled = False
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(75)
+        self._refresh_timer.timeout.connect(self.refresh_derived_paths)
+        self._run_cancelled = False
+        self._preparing_desk_run = False
+        self._desk_cancel_preparation = False
+        self._desk_download = None
+        self._technical_sheet_override = ""
+        self._technical_sheet_source: tuple[Path, int, int] | None = None
+        self._technical_sheet_names: list[str] = []
+        self._current_stage_key = ""
+        self._pending_stage_keys: list[str] = []
+        self._live_run_total_stages = 0
+        self._live_run_completed_stages = 0
+        self._live_stage_progress_key = ""
+        self._live_stage_progress_current = 0
+        self._live_stage_progress_total = 0
+        self._live_stage_progress_label = ""
+        self._loaded_project_schema_version = CURRENT_PROJECT_SCHEMA_VERSION
+        self._saved_project_signature = ""
+        self._reverting_project_selection = False
+        self._suppress_project_selection_prompt = False
+        self.active_project_slug = ""
+        self.active_project_name = ""
+        self.preset_store = PresetFileStore(preset_storage_dir(STATE_FILE), legacy_preset_storage_dirs(STATE_FILE))
+        self.global_presets: dict[str, dict[str, object]] = self.preset_store.migrate_from_state(self.store)
+        self.project_active_preset = ""
+        self.project_legacy_presets: dict[str, dict[str, Any]] = {}
+        self.project_run_state: dict[str, object] = {}
+        self._compact_layout = False
+        self._scroll_page_layouts: list[QVBoxLayout] = []
+        self.theme = str(self.store.get("theme", "dark")).lower() if self.store.get("generation_desk_theme") else "dark"
+        if self.theme not in THEME_LABELS:
+            self.theme = "light"
+        self._build_ui()
+        self._apply_style()
+        self._reset_to_default_state(clear_persisted_project=False)
+        self.refresh_project_list(select_slug=str(self.store.get("active_project", "")).strip())
+        self._restore_geometry()
+        self._update_layout_mode(force=True)
+        self.store.set("theme", self.theme)
+        self.store.set("generation_desk_theme", True)
+
+    def _build_ui(self):
+        root = QWidget()
+        root_lay = QVBoxLayout(root)
+        self.root_lay = root_lay
+        root_lay.setContentsMargins(0, 0, 0, 0)
+        root_lay.setSpacing(0)
+        self.setMinimumSize(820, 560)
+
+        self.console_toggle = QPushButton()
+        self.console_toggle.setObjectName("ghostButton")
+        self.console_toggle.setCheckable(True)
+        self.console_toggle.clicked.connect(self.toggle_console)
+        self.help_button = QPushButton()
+        self.help_button.setObjectName("ghostButton")
+        self.help_button.setCheckable(True)
+        self.help_button.clicked.connect(self.toggle_help)
+        self.theme_selector = QComboBox()
+        self.theme_selector.setObjectName("themeSelector")
+        for theme_key, theme_label in THEME_OPTIONS:
+            self.theme_selector.addItem(theme_label, theme_key)
+        self.theme_selector.currentIndexChanged.connect(self.on_theme_selected)
+        self.console_toggle.setToolTip("Show or hide the separate output console window.")
+        self.help_button.setToolTip("Show or hide the separate help window.")
+        self.theme_selector.setToolTip("Choose a studio theme.")
+        self.btn_cancel = QPushButton("Cancel Run")
+        self.btn_cancel.setObjectName("ghostButton")
+        self.btn_cancel.clicked.connect(self.cancel_run)
+        self.btn_cancel.setToolTip("Stop the current run and clear queued stages.")
+        self.btn_cancel.hide()
+        self.run_info = detail("Idle")
+        self.busy = QProgressBar()
+        self.busy.hide()
+        self.busy.setRange(0, 0)
+        self.busy.setTextVisible(False)
+        self.project_combo = QComboBox()
+        self.project_combo.currentIndexChanged.connect(self.on_project_selected)
+        self.project_combo.setToolTip("Select the active project.")
+        self.project_save_button = QPushButton("Save project")
+        self.project_save_button.clicked.connect(self.save_project_changes)
+        self.project_save_button.setToolTip("Save the inputs and settings used by this project.")
+        self.project_more_button = QToolButton()
+        self.project_more_button.setText("Project actions")
+        self.project_more_button.setPopupMode(QToolButton.InstantPopup)
+        self.project_more_button.setToolTip("More project actions.")
+        self.project_more_menu = QMenu(self.project_more_button)
+        self.project_more_menu.addAction("New project…", self.create_project)
+        self.project_more_menu.addSeparator()
+        self.project_rename_action = self.project_more_menu.addAction("Rename project", self.edit_project)
+        self.project_duplicate_action = self.project_more_menu.addAction("Duplicate project", self.duplicate_project)
+        self.project_delete_action = self.project_more_menu.addAction("Delete project", self.delete_project)
+        self.project_more_menu.addSeparator()
+        self.project_run_full_action = self.project_more_menu.addAction("Run Full Pipeline", self.run_full)
+        self.project_run_menu = self.project_more_menu.addMenu("Run stage")
+        self.project_run_beam_action = self.project_run_menu.addAction("Workbook only", self.run_beam)
+        self.project_run_compliance_action = self.project_run_menu.addAction("Compliance only", self.run_compliance)
+        self.project_run_extract_action = self.project_run_menu.addAction("Extract data", self.run_extract)
+        self.project_run_datasheet_action = self.project_run_menu.addAction("Datasheet only", self.run_datasheet)
+        self.project_run_plot_action = self.project_run_menu.addAction("Plots only", self.run_plot)
+        self.project_run_vswr_action = self.project_run_menu.addAction("VSWR only", self.run_vswr)
+        self.project_more_menu.addSeparator()
+        self.project_run_needed_action = self.project_more_menu.addAction("Run failed/stale only", self.run_needed_outputs)
+        self.project_validate_action = self.project_more_menu.addAction("Validate project", self.validate_project)
+        self.project_more_menu.addSeparator()
+        self.project_import_action = self.project_more_menu.addAction("Import bundle", self.import_project_bundle)
+        self.project_export_action = self.project_more_menu.addAction("Export bundle", self.export_project_bundle)
+        self.project_more_menu.addSeparator()
+        self.project_delete_outputs_action = self.project_more_menu.addAction("Clear generated files", self.delete_all_outputs)
+        stage_cleanup = self.project_more_menu.addMenu("Clear stage outputs")
+        self.project_stage_cleanup_actions = {
+            key: stage_cleanup.addAction(label, lambda key=key: self.delete_stage_output(key))
+            for key, label in STAGE_DEFINITIONS
+        }
+        self.project_open_folder_action = self.project_more_menu.addAction("Open project folder", lambda: open_in_file_manager(self.project_results_dir()))
+        self.project_more_button.setMenu(self.project_more_menu)
+        self.project_name = detail("No project selected")
+        self.project_save_state_indicator = HoverDiffIndicator("No project selected")
+        self.project_save_state_indicator.setObjectName("saveStateIndicator")
+
+        self.workflow_tabs = QTabWidget()
+        self.workflow_tabs.setObjectName("workflowTabs")
+        self.workflow_tabs.setDocumentMode(True)
+        self.workflow_tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        run_scroll, _run_page, run_lay = self._make_scroll_page()
+        inputs_scroll, _inputs_page, inputs_lay = self._make_scroll_page()
+        document_scroll, _document_page, document_lay = self._make_scroll_page()
+        output_scroll, _output_page, output_lay = self._make_scroll_page()
+        self.build_desk_generate(run_lay)
+        run_lay.addStretch(1)
+        self.build_desk_outputs(output_lay)
+        output_lay.addStretch(1)
+
+        self.preset_section = QWidget()
+        preset_layout = QVBoxLayout(self.preset_section)
+        preset_layout.setContentsMargins(0, 8, 0, 0)
+        preset_layout.setSpacing(8)
+        preset_bar = QHBoxLayout()
+        preset_bar.setContentsMargins(18, 0, 18, 0)
+        preset_bar.setSpacing(8)
+        preset_label = QLabel("Shared preset")
+        self.preset_combo = QComboBox()
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.preset_combo.setMinimumContentsLength(12)
+        preset_label.setBuddy(self.preset_combo)
+        preset_bar.addWidget(preset_label)
+        preset_bar.addWidget(self.preset_combo, 1)
+        self.preset_save_button = QPushButton("Save preset")
+        self.preset_save_button.setObjectName("primaryButton")
+        self.preset_save_button.clicked.connect(self.save_preset)
+        preset_bar.addWidget(self.preset_save_button)
+        self.preset_apply_button = QPushButton("Apply to project…")
+        self.preset_apply_button.clicked.connect(self.preview_and_apply_preset)
+        self.preset_apply_button.setToolTip("Preview and apply the last saved version of this preset.")
+        preset_bar.addWidget(self.preset_apply_button)
+        self.preset_state_label = QLabel()
+        self.preset_state_label.setObjectName("helper")
+        self.preset_state_label.setWordWrap(True)
+        self.preset_state_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.preset_more_button = QToolButton()
+        self.preset_more_button.setText("Preset actions")
+        self.preset_more_button.setPopupMode(QToolButton.InstantPopup)
+        self.preset_more_menu = QMenu(self.preset_more_button)
+        self.preset_new_action = self.preset_more_menu.addAction("Save project settings as preset…", self.create_preset)
+        self.preset_rename_action = self.preset_more_menu.addAction("Rename preset", self.rename_preset)
+        self.preset_delete_action = self.preset_more_menu.addAction("Delete preset", self.delete_preset)
+        self.preset_more_menu.addSeparator()
+        self.preset_import_action = self.preset_more_menu.addAction("Import presets", self.import_presets)
+        self.preset_export_action = self.preset_more_menu.addAction("Export presets", self.export_presets)
+        self.preset_more_button.setMenu(self.preset_more_menu)
+        preset_bar.addWidget(self.preset_more_button)
+        preset_layout.addLayout(preset_bar)
+        self.preset_state_label.setContentsMargins(18, 0, 18, 0)
+        preset_layout.addWidget(self.preset_state_label)
+        self.preset_editor = PresetEditor()
+        self.preset_editor.setObjectName("presetEditor")
+        preset_layout.addWidget(self.preset_editor, 1)
+        self._preset_editor_name = ""
+        self._preset_editor_baseline: dict[str, object] = {}
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_selected)
+        self.preset_editor.edited.connect(self._update_preset_editor_state)
+        ffs_card = Card("Far-field files")
+        self.ffs_card = ffs_card
+        ffs_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        helper = QLabel("Drop CST far-field files here, or add them with the file picker.")
+        helper.setWordWrap(True)
+        helper.setObjectName("helper")
+        ffs_card.body.addWidget(helper)
+        self.ffs_list = DropList(self._add_ffs_files)
+        self.ffs_list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.ffs_list.setMinimumHeight(170)
+        self.ffs_list.setToolTip("Add one or more CST far-field export files (.ffs). Their names drive project-name deduction.")
+        self.ffs_list.itemChanged.connect(self.on_ffs_item_changed)
+        self.ffs_list.itemSelectionChanged.connect(self._update_ffs_action_state)
+        ffs_card.body.addWidget(self.ffs_list)
+        self.ffs_list.hide()
+        ffs_card.body.addWidget(self.build_desk_sources(self._add_ffs_files), 1)
+        self.ffs_port_editor = QWidget()
+        ffs_label_row = QHBoxLayout(self.ffs_port_editor)
+        ffs_label_row.setContentsMargins(0, 0, 0, 0)
+        self.ffs_port_label_field = QLineEdit()
+        self.ffs_port_label_field.setPlaceholderText("blank, H, V, Port 1, +45...")
+        self.ffs_port_label_field.setToolTip("Legend label for the selected far-field file. Leave blank for no prefix on single-port plots.")
+        self.ffs_port_label_field.setEnabled(False)
+        self.ffs_port_label_field.textEdited.connect(self.update_selected_ffs_port_label)
+        ffs_label_row.addWidget(QLabel("Selected port label"))
+        ffs_label_row.addWidget(self.ffs_port_label_field, 1)
+        ffs_card.body.addWidget(self.ffs_port_editor)
+        self.ffs_port_editor.hide()
+        self.add_ffs_button = QPushButton("Add far-field files…"); self.add_ffs_button.clicked.connect(self.add_ffs)
+        self.add_ffs_button.setToolTip("Browse for CST far-field export files to include in this project.")
+        ffs_card.header.addWidget(self.add_ffs_button)
+        self.ffs_actions = QToolButton()
+        self.ffs_actions.setText("Far-field actions")
+        self.ffs_actions.setPopupMode(QToolButton.InstantPopup)
+        ffs_menu = QMenu(self.ffs_actions)
+        self.remove_ffs_action = ffs_menu.addAction("Remove selected", self.remove_ffs)
+        self.ffs_up_action = ffs_menu.addAction("Move selected up", self.move_ffs_up)
+        self.ffs_down_action = ffs_menu.addAction("Move selected down", self.move_ffs_down)
+        ffs_menu.addSeparator()
+        self.clear_ffs_action = ffs_menu.addAction("Clear far-field files", self.clear_ffs)
+        self.ffs_actions.setMenu(ffs_menu)
+
+        radiation_card = Card("Radiation pattern frequencies", "Datasheet")
+        self.radiation_frequency_card = radiation_card
+        radiation_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        radiation_help = QLabel("Click a frequency to move it to the other list.")
+        radiation_help.setWordWrap(True)
+        radiation_help.setObjectName("helper")
+        radiation_card.body.addWidget(radiation_help)
+        frequencies_row = QHBoxLayout()
+        self.radiation_unselected = FrequencyList("Unselected frequencies")
+        self.radiation_selected = FrequencyList("Selected frequencies")
+        for label, frequencies in (
+            ("Unselected", self.radiation_unselected), ("Selected", self.radiation_selected),
+        ):
+            column = QVBoxLayout()
+            column.addWidget(heading(label))
+            column.addWidget(frequencies)
+            frequencies.transfer.connect(
+                lambda value, side=frequencies: self._transfer_radiation_frequency(value, side)
+            )
+            frequencies_row.addLayout(column, 1)
+        radiation_card.body.addLayout(frequencies_row)
+        self.radiation_frequency_state_label = QLabel("Add far-field files to populate available frequencies.")
+        self.radiation_frequency_state_label.setObjectName("helper")
+        self.radiation_frequency_state_label.setWordWrap(True)
+        radiation_card.body.addWidget(self.radiation_frequency_state_label)
+        self.radiation_defaults_button = QPushButton("Project defaults"); self.radiation_defaults_button.clicked.connect(self.select_default_radiation_frequencies)
+        self.radiation_select_all_button = QPushButton("Select all"); self.radiation_select_all_button.clicked.connect(self.select_all_radiation_frequencies)
+        self.radiation_clear_button = QPushButton("Clear selection"); self.radiation_clear_button.clicked.connect(self.clear_radiation_frequencies)
+        radiation_actions = ResponsiveButtonPanel(max_columns=3, min_button_width=110)
+        self.radiation_actions = radiation_actions
+        radiation_actions.set_buttons([self.radiation_defaults_button, self.radiation_select_all_button, self.radiation_clear_button])
+        radiation_card.body.addWidget(radiation_actions)
+
+        touchstone_card = Card("Touchstone file")
+        self.s2p_field = QLineEdit("")
+        self.s2p_field.setPlaceholderText("Select a .s1p or .s2p file")
+        self.s2p_field.setReadOnly(True)
+        self.s2p_field.setToolTip("Detected or manually selected Touchstone file used for the VSWR plot (.s1p or .s2p).")
+        touchstone_card.body.addWidget(self.s2p_field)
+        self.desk_touchstone_state = detail()
+        touchstone_card.body.addWidget(self.desk_touchstone_state)
+        self.select_s2p_button = QPushButton("Change Touchstone…"); self.select_s2p_button.clicked.connect(self.browse_s2p)
+        self.select_s2p_button.setToolTip("Choose the Touchstone file to use for VSWR.")
+        self.clear_s2p_action = QPushButton("Clear")
+        self.clear_s2p_action.clicked.connect(self.clear_s2p)
+        self.open_s2p_action = QPushButton("Open")
+        self.open_s2p_action.clicked.connect(
+            lambda: open_in_file_manager(resolve_workspace_path(self.s2p_field.text()))
+        )
+        touchstone_actions = QHBoxLayout()
+        for button in (self.select_s2p_button, self.open_s2p_action, self.clear_s2p_action):
+            touchstone_actions.addWidget(button)
+        touchstone_actions.addStretch(1)
+        touchstone_card.body.addLayout(touchstone_actions)
+        ffs_card.body.addWidget(self.ffs_actions, 0, Qt.AlignLeft)
+
+        technical_data_card = Card("Technical data")
+        technical_data_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        self.technical_data_mode = QTabBar()
+        self.technical_data_mode.addTab("Excel workbook")
+        self.technical_data_mode.addTab("Google Sheet")
+        self.technical_data_mode.setExpanding(False)
+        technical_data_card.body.addWidget(self.technical_data_mode)
+        self.technical_data_field = QLineEdit("")
+        self.technical_data_field.setReadOnly(True)
+        self.technical_data_field.setToolTip("Technical Data workbook used to populate datasheet placeholders and the Technical Data table.")
+        self.desk_technical_issue = detail()
+        self.desk_technical_issue.setObjectName("deskWarning")
+        technical_data_card.body.addWidget(self.desk_technical_issue)
+        self.desk_technical_mode_note = detail()
+        technical_data_card.body.addWidget(self.desk_technical_mode_note)
+        technical_data_card.body.addWidget(self.technical_data_field)
+        self.select_technical_data_button = QPushButton("Choose workbook…"); self.select_technical_data_button.clicked.connect(self.browse_technical_data)
+        self.select_technical_data_button.setObjectName("primaryButton")
+        self.google_sheet_technical_data_button = QPushButton("Use Google Sheet"); self.google_sheet_technical_data_button.clicked.connect(self.use_google_sheet_technical_data)
+        self.google_credentials_button = QPushButton("Google Sign In"); self.google_credentials_button.clicked.connect(self.configure_google_sheet_credentials)
+        self.open_technical_data_button = QPushButton("Open source"); self.open_technical_data_button.clicked.connect(self.open_technical_data_source)
+        self.select_technical_data_button.setToolTip("Choose the Excel workbook containing Antenna Name, Product ID, and Technical Data rows.")
+        self.google_sheet_technical_data_button.setToolTip("Use a private Google Sheet as the Technical Data source. It will be downloaded as XLSX on each datasheet run.")
+        self.google_credentials_button.setToolTip("Select OAuth client credentials and sign in to Google for private Sheet downloads.")
+        self.open_technical_data_button.setToolTip("Open the selected Technical Data workbook or Google Sheet.")
+        technical_data_actions = QHBoxLayout()
+        for button in (
+            self.select_technical_data_button,
+            self.google_sheet_technical_data_button,
+            self.google_credentials_button,
+            self.open_technical_data_button,
+        ):
+            technical_data_actions.addWidget(button)
+        technical_data_actions.addStretch(1)
+        technical_data_card.body.addLayout(technical_data_actions)
+        self.technical_data_mode.currentChanged.connect(self._sync_technical_data_mode)
+        self._sync_technical_data_mode()
+        inputs_left = QWidget()
+        inputs_left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        inputs_left_layout = QVBoxLayout(inputs_left)
+        inputs_left_layout.setContentsMargins(0, 0, 0, 0)
+        inputs_left_layout.setSpacing(12)
+        inputs_left_layout.addWidget(ffs_card)
+        inputs_left_layout.addWidget(touchstone_card)
+        inputs_left_layout.addWidget(technical_data_card)
+        inputs_panel = ResponsiveInputsPanel(main_min_width=520, side_width=400)
+        self.inputs_panel = inputs_panel
+        inputs_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        source_aside, aside_layout = desk_panel("Datasheet readiness")
+        self.desk_source_checks = [detail() for _ in range(4)]
+        for label in self.desk_source_checks:
+            aside_layout.addWidget(label)
+        self.desk_active_preset = detail()
+        aside_layout.addWidget(heading("Last applied preset"))
+        aside_layout.addWidget(self.desk_active_preset)
+        aside_layout.addStretch(1)
+        inputs_panel.set_cards(inputs_left, source_aside)
+        inputs_lay.addWidget(inputs_panel)
+        inputs_lay.addStretch(1)
+
+        self.adf_model = QLineEdit(str(self.store.get("adf_model", "")))
+        self.adf_model.setPlaceholderText("Project name when blank")
+        self.adf_model.textChanged.connect(lambda v: self.store.set("adf_model", v))
+        self.technical_sheet_combo = QComboBox()
+        self.technical_sheet_combo.activated.connect(self._select_technical_sheet)
+        document_card = Card("Document settings")
+        document_form = QFormLayout()
+        document_form.setContentsMargins(0, 0, 0, 0)
+        document_form.setHorizontalSpacing(10)
+        document_form.setVerticalSpacing(8)
+        document_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        add_form_row(document_form, "Technical data sheet", self.technical_sheet_combo, "Worksheet used to populate the datasheet specifications.")
+        add_form_row(document_form, "ADF model", self.adf_model, "Antenna model written into the ADF envelope export. Leave blank to use the project name.")
+        document_card.body.addLayout(document_form)
+        document_lay.addWidget(document_card)
+        document_lay.addWidget(radiation_card)
+        document_lay.addStretch(1)
+
+        self.override_tabs = QTabWidget()
+        self.override_tabs.setObjectName("overrideTabs")
+        self.override_tabs.setDocumentMode(True)
+        self._build_reusable_settings_pages(self.override_tabs)
+        self.workflow_tabs.addTab(inputs_scroll, "Sources")
+        self.workflow_tabs.addTab(document_scroll, "Document")
+        self.workflow_tabs.addTab(self.override_tabs, "Overrides")
+        self.setup_sections = QTabWidget()
+        self.setup_sections.setObjectName("setupSections")
+        self.setup_sections.setDocumentMode(True)
+        self.setup_sections.addTab(self.workflow_tabs, "Project")
+        self.setup_sections.addTab(self.preset_section, "Presets")
+        self.build_desk_shell(root_lay, run_scroll, output_scroll)
+        self.setCentralWidget(root)
+
+        self.console_window = ConsoleWindow(self, self.store)
+        self.console = self.console_window.console
+        self.help_window = HelpWindow(self, self.store)
+        self._set_console_visible(False, persist=False)
+        self._set_help_visible(False, persist=False)
+
+        self._bind_project_persistence()
+        self.refresh_preset_list(select_name=self.store.get("desk_selected_preset", ""))
+        self._sync_theme_selector()
+        self._sync_console_toggle()
+        self._sync_help_toggle()
+        self._restore_setup_navigation()
+
+    @staticmethod
+    def _select_tab(tabs: QTabWidget, title: str) -> bool:
+        for index in range(tabs.count()):
+            if tabs.tabText(index) == title:
+                tabs.setCurrentIndex(index)
+                return True
+        return False
+
+    def _restore_setup_navigation(self) -> None:
+        tab_name = self.store.get("desk_setup_tab_name")
+        if not tab_name:
+            legacy = ("Sources", "Document", "Processing", "Plot style")
+            index = self.store.get("desk_setup_tab", 0)
+            tab_name = legacy[index] if isinstance(index, int) and 0 <= index < len(legacy) else "Sources"
+        if not self._select_tab(self.workflow_tabs, tab_name) and self._select_tab(self.override_tabs, tab_name):
+            self._select_tab(self.workflow_tabs, "Overrides")
+        else:
+            self._select_tab(self.override_tabs, self.store.get("desk_override_tab_name", "Processing"))
+        self._select_tab(self.preset_editor, self.store.get("desk_preset_tab_name", "Processing"))
+        self.setup_sections.setCurrentIndex(int(self.store.get("desk_setup_section") == "Presets"))
+        for tabs, key in (
+            (self.workflow_tabs, "desk_setup_tab_name"),
+            (self.override_tabs, "desk_override_tab_name"),
+            (self.preset_editor, "desk_preset_tab_name"),
+            (self.setup_sections, "desk_setup_section"),
+        ):
+            tabs.tabBar().setDrawBase(False)
+            tabs.currentChanged.connect(
+                lambda index, widget=tabs, store_key=key: self.store.set(store_key, widget.tabText(index))
+            )
+        self.setup_sections.currentChanged.connect(self._show_setup_actions)
+        self.desk_pages.currentChanged.connect(lambda: self._show_setup_actions(self.setup_sections.currentIndex()))
+        self._show_setup_actions(self.setup_sections.currentIndex())
+
+    def _show_setup_actions(self, index: int) -> None:
+        self.desk_apply_preset.setVisible(index == 0)
+        self.project_save_button.setVisible(index == 0)
+        self.project_save_state_indicator.setVisible(index == 0 or self.desk_pages.currentIndex() != 0)
+
+    def _select_workflow_tab(self, title: str) -> None:
+        if self._select_tab(self.override_tabs, title):
+            title = "Overrides"
+        if self._select_tab(self.workflow_tabs, title):
+            self.setup_sections.setCurrentIndex(0)
+            self._show_desk_page(0)
+
+    def _show_inputs_tab(self) -> None:
+        self._select_workflow_tab("Sources")
+
+    def _show_processing_tab(self) -> None:
+        self._select_workflow_tab("Processing")
+
+    def _show_document_tab(self) -> None:
+        self._select_workflow_tab("Document")
 
     def _update_google_credentials_button_state(self) -> None:
         ready = self.google_sheets_auth_configured()
@@ -2077,22 +2323,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
     def _select_technical_sheet(self, index: int) -> None:
         self._technical_sheet_override = str(self.technical_sheet_combo.itemData(index) or "")
         self._mark_project_dirty()
-
-    def _reset_desk_plot_style(self) -> None:
-        if not self.active_project_slug:
-            return
-        defaults = self._default_project_settings()
-        self.apply_preset_values({
-            key: value for key, value in defaults.items()
-            if key.startswith(("cartesian_", "polar_", "plot_line_"))
-            or key.endswith(("_legend_labels", "db_color"))
-            or key in {"grid_color", "rings", "angle", "clip"}
-        })
-        self._mark_project_dirty()
-
-    def on_tab_changed(self, index: int) -> None:
-        if index >= 0 and not self._loading_project:
-            self.store.set("desk_setup_tab_name", self.workflow_tabs.tabText(index))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -2182,7 +2412,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.rings.setText("0,-7.5,-15,-22.5,-30")
         self.angle_step.setValue(30)
         self.clip_db.setValue(-30.0)
-        self.refresh_preset_list(select_name="")
         self.project_combo.blockSignals(True)
         self.project_combo.setCurrentIndex(0)
         self.project_combo.blockSignals(False)
@@ -2509,7 +2738,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
 
     def _apply_layout_metrics(self) -> None:
         metrics = self._layout_metrics()
-        for layout in self._scroll_page_layouts:
+        for layout in (*self._scroll_page_layouts, *self.preset_editor._scroll_page_layouts):
             layout.setContentsMargins(18, 12, 18, 12)
             layout.setSpacing(12)
         for card in self.findChildren(Card):
@@ -2521,15 +2750,16 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             layout.setSpacing(int(metrics["card_spacing"]))
             card.body.setSpacing(int(metrics["card_body_spacing"]))
         panel_gap = int(metrics["panel_gap"])
-        for panel, min_width in (
-            (self.processing_panel, int(metrics["processing_panel_min_card_width"])),
-            (self.ranges_panel, int(metrics["ranges_panel_min_card_width"])),
-            (self.colors_panel, int(metrics["colors_panel_min_card_width"])),
-        ):
-            panel.min_card_width = min_width
-            panel.grid.setHorizontalSpacing(panel_gap)
-            panel.grid.setVerticalSpacing(panel_gap)
-            panel.refresh_layout(force=True)
+        for forms in (self, self.preset_editor):
+            for panel, min_width in (
+                (forms.processing_panel, max(350, int(metrics["processing_panel_min_card_width"]))),
+                (forms.ranges_panel, int(metrics["ranges_panel_min_card_width"])),
+                (forms.colors_panel, int(metrics["colors_panel_min_card_width"])),
+            ):
+                panel.min_card_width = min_width
+                panel.grid.setHorizontalSpacing(panel_gap)
+                panel.grid.setVerticalSpacing(panel_gap)
+                panel.refresh_layout(force=True)
         self.inputs_panel.main_min_width = int(metrics["inputs_main_min_width"])
         self.inputs_panel.side_width = int(metrics["inputs_side_width"])
         self.inputs_panel.grid.setHorizontalSpacing(panel_gap)
@@ -2625,9 +2855,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
                 QTableWidget { background: %(input_bg)s; border: 1px solid %(card_border)s; border-radius: 6px; outline: 0; }
                 QTableWidget::item { border-bottom: 1px solid %(card_border)s; padding: 3px 6px; }
                 QHeaderView::section { color: %(title_color)s; background: %(button_bg)s; border: none; padding: 6px; font-weight: 600; }
-                #workflowTabs QTabBar::tab { background: transparent; border: 0; border-radius: 0; padding: 8px 14px; min-width: 0; }
-                #workflowTabs QTabBar::tab:selected { border-bottom: 3px solid %(primary_bg)s; color: %(title_color)s; }
-                #workflowTabs QTabBar::tab:hover { background: %(button_hover)s; }
+                #workflowTabs QTabBar::tab, #overrideTabs QTabBar::tab, #presetEditor QTabBar::tab { background: transparent; border: 0; border-radius: 0; padding: 6px 12px; min-width: 0; }
+                #workflowTabs QTabBar::tab:selected, #overrideTabs QTabBar::tab:selected, #presetEditor QTabBar::tab:selected { border-bottom: 2px solid %(primary_bg)s; color: %(title_color)s; }
+                #workflowTabs QTabBar::tab:hover, #overrideTabs QTabBar::tab:hover, #presetEditor QTabBar::tab:hover { background: %(button_hover)s; }
+                #setupSections::pane { margin-top: 0; }
                 QScrollArea > QWidget > QWidget { background: %(window_bg)s; }
                 QScrollBar { background: %(input_bg)s; border: 0; }
                 QScrollBar:vertical { width: 10px; }
@@ -3483,9 +3714,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         except TechnicalDataError as exc:
             raise GoogleSheetDownloadError(str(exc)) from exc
 
-    def selected_pdf_metadata_author(self) -> str:
-        return self.pdf_metadata_author.text().strip()
-
     def current_project(self) -> ProjectRecord | None:
         if not self.active_project_slug:
             return None
@@ -3569,6 +3797,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         is_running = self.studio_run_active()
         is_dirty = self.has_unsaved_project_changes()
         self.workflow_tabs.setEnabled(not is_running)
+        self.preset_section.setEnabled(not is_running)
         self.project_combo.setEnabled(not is_running)
         self.project_save_button.setEnabled(has_project and is_dirty and not is_running)
         self.project_more_button.setEnabled(not is_running)
@@ -3701,20 +3930,13 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
 
     def _update_preset_action_state(self, *_args) -> None:
         has_project = bool(self.active_project_slug)
-        has_preset = bool(self.current_preset_name())
+        has_preset = bool(self._preset_editor_name)
         self.preset_apply_button.setEnabled(has_project and has_preset)
-        self.preset_new_button.setEnabled(has_project)
-        self.preset_update_action.setEnabled(has_project and has_preset)
+        self.preset_new_action.setEnabled(has_project)
         self.preset_rename_action.setEnabled(has_preset)
         self.preset_delete_action.setEnabled(has_preset)
         self.preset_export_action.setEnabled(bool(self.global_presets))
-        if not has_project:
-            text = "Open a project to apply a preset or save its settings as a preset."
-        elif self.project_active_preset:
-            text = f"Last applied preset: {self.project_active_preset}. Edits are saved with Save project."
-        else:
-            text = "Edits are saved with Save project."
-        self.preset_state_label.setText(text)
+        self._update_preset_editor_state()
 
     def refresh_project_list(self, select_slug: str = "", *, confirm_changes: bool = False) -> None:
         projects = self.project_store.list_projects()
@@ -3806,7 +4028,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.apply_preset_values(self._normalized_preset_values(settings))
         if project.schema_version < CURRENT_PROJECT_SCHEMA_VERSION and project.active_preset and not settings:
             self.status(f"Legacy preset '{project.active_preset}' is missing. Review the project defaults.")
-        self.refresh_preset_list(select_name=self.project_active_preset)
         self.store.set("beam_ffs", self.selected_ffs())
         self.store.set("vswr_s2p", touchstone)
         self.store.set("technical_data_xlsx", technical_data)
@@ -3998,85 +4219,83 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         name = self.preset_combo.currentData()
         return str(name or "")
 
-    def refresh_preset_list(self, select_name: str | None = None) -> None:
-        if not hasattr(self, "preset_combo"):
-            return
+    def refresh_preset_list(self, select_name: str | None = None, *, reload: bool = False) -> None:
         if select_name is None:
-            select_name = self.current_preset_name()
-        self.preset_combo.blockSignals(True)
-        self.preset_combo.clear()
-        self.preset_combo.addItem("Select a shared preset", "")
-        for name in self.preset_names():
-            self.preset_combo.addItem(name, name)
-        index = max(0, self.preset_combo.findData(select_name))
-        self.preset_combo.setCurrentIndex(index)
-        self.preset_combo.blockSignals(False)
+            select_name = self._preset_editor_name
+        with QSignalBlocker(self.preset_combo):
+            self.preset_combo.clear()
+            self.preset_combo.addItem("Select a shared preset", "")
+            for name in self.preset_names():
+                self.preset_combo.addItem(name, name)
+            self.preset_combo.setCurrentIndex(max(0, self.preset_combo.findData(select_name)))
+        selected = self.current_preset_name()
+        if reload or selected != self._preset_editor_name:
+            self._load_preset_editor(selected)
         self._update_preset_action_state()
 
+    def _on_preset_selected(self, _index: int) -> None:
+        name = self.current_preset_name()
+        if not self._confirm_pending_preset_changes("switching presets"):
+            with QSignalBlocker(self.preset_combo):
+                self.preset_combo.setCurrentIndex(self.preset_combo.findData(self._preset_editor_name))
+            return
+        self._load_preset_editor(name)
+        self._update_preset_action_state()
+
+    def _load_preset_editor(self, name: str) -> None:
+        self._preset_editor_name = name
+        self.preset_editor.load(self.global_presets.get(name, {}))
+        self._preset_editor_baseline = self.preset_editor.values()
+        self.store.set("desk_selected_preset", name)
+
+    def _preset_editor_is_dirty(self) -> bool:
+        return bool(self._preset_editor_name and self.preset_editor.values() != self._preset_editor_baseline)
+
+    def _update_preset_editor_state(self) -> None:
+        selected = bool(self._preset_editor_name)
+        dirty = self._preset_editor_is_dirty()
+        self.preset_editor.setEnabled(selected)
+        self.preset_save_button.setEnabled(dirty)
+        if not selected:
+            text = "Select a shared preset to edit its settings."
+        elif dirty:
+            text = "Unsaved preset changes. Apply to project uses the last saved version."
+        else:
+            text = "Preset saved."
+        self.preset_state_label.setText(text)
+
+    def _confirm_pending_preset_changes(self, action: str) -> bool:
+        if not self._preset_editor_is_dirty():
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Unsaved Preset Changes",
+            f"Save changes to '{self._preset_editor_name}' before {action}?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+            QMessageBox.Save,
+        )
+        if answer == QMessageBox.Save:
+            return self.save_preset()
+        if answer == QMessageBox.Discard:
+            self._load_preset_editor(self._preset_editor_name)
+            self._update_preset_editor_state()
+            return True
+        return False
+
     def collect_preset_values(self) -> dict[str, object]:
-        return PresetSettings.from_mapping({
-            "smooth": int(self.beam_smooth.value()),
-            "theta": float(self.theta_window.value()),
-            "adf_manufacturer": self.adf_manufacturer.text().strip(),
-            "adf_model": self.adf_model.text().strip(),
-            "smooth2": int(self.plot_smooth.value()),
-            "shared_xstep": float(self.shared_xstep.value()),
-            "shared_fmin": float(self.shared_fmin.value()),
-            "shared_fmax": float(self.shared_fmax.value()),
-            "shared_xlog": bool(self.shared_xlog.isChecked()),
-            "gain_ymin": float(self.gain_ymin.value()),
-            "gain_ymax": float(self.gain_ymax.value()),
-            "gain_y_step": float(self.gain_y_step.value()),
-            "beamwidth_ymin": float(self.beamwidth_ymin.value()),
-            "beamwidth_ymax": float(self.beamwidth_ymax.value()),
-            "beamwidth_y_step": float(self.beamwidth_y_step.value()),
-            "beam_eff_ymin": float(self.beam_eff_ymin.value()),
-            "beam_eff_ymax": float(self.beam_eff_ymax.value()),
-            "beam_eff_y_step": float(self.beam_eff_y_step.value()),
-            "vswr_ymin": float(self.vswr_ymin.value()),
-            "vswr_ymax": float(self.vswr_ymax.value()),
-            "vswr_ystep": float(self.vswr_ystep.value()),
-            "vswr_smooth": int(self.vswr_smooth.value()),
-            "compliance_fmin": float(self.compliance_fmin.value()),
-            "compliance_fmax": float(self.compliance_fmax.value()),
-            "compliance_omit_angle_range": self.compliance_omit_angle_range.text().strip(),
-            "compliance_sector_width": float(self.compliance_sector_width.value()),
-            "compliance_sector_center": float(self.compliance_sector_center.value()),
-            "grid_color": self.plot_grid.color(),
-            "cartesian_grid_line_width": float(self.cartesian_grid_line_width.value()),
-            "polar_grid_line_width": float(self.polar_grid_line_width.value()),
-            "cartesian_line_width": float(self.cartesian_line_width.value()),
-            "cartesian_figure_width": float(self.cartesian_figure_width.value()),
-            "cartesian_figure_height": float(self.cartesian_figure_height.value()),
-            "polar_figure_size": float(self.polar_figure_size.value()),
-            "polar_line_width": float(self.polar_line_width.value()),
-            "cartesian_font_size": float(self.cartesian_font_size.value()),
-            "polar_font_size": float(self.polar_font_size.value()),
-            "cartesian_legend_font_size": float(self.cartesian_legend_font_size.value()),
-            "polar_legend_font_size": float(self.polar_legend_font_size.value()),
-            "plot_line_1": self.plot_line1.color(),
-            "plot_line_2": self.plot_line2.color(),
-            "polar_azimuth_line_1_color": self.polar_azimuth_line1.color(),
-            "polar_azimuth_line_1_style": self.polar_azimuth_line1.style(),
-            "polar_azimuth_line_2_color": self.polar_azimuth_line2.color(),
-            "polar_azimuth_line_2_style": self.polar_azimuth_line2.style(),
-            "polar_elevation_line_1_color": self.polar_elevation_line1.color(),
-            "polar_elevation_line_1_style": self.polar_elevation_line1.style(),
-            "polar_elevation_line_2_color": self.polar_elevation_line2.color(),
-            "polar_elevation_line_2_style": self.polar_elevation_line2.style(),
-            "beamwidth_3db_color": self.beamwidth_3db_color.color(),
-            "beamwidth_6db_color": self.beamwidth_6db_color.color(),
-            "beamwidth_10db_color": self.beamwidth_10db_color.color(),
-            "gain_legend_labels": self.gain_legend_labels.text().strip(),
-            "beamwidth_legend_labels": self.beamwidth_legend_labels.text().strip(),
-            "beam_eff_legend_labels": self.beam_eff_legend_labels.text().strip(),
-            "vswr_legend_labels": self.vswr_legend_labels.text().strip(),
-            "datasheet_template": self.selected_datasheet_template_name(),
-            "pdf_metadata_author": self.selected_pdf_metadata_author(),
-            "rings": self.rings.text().strip(),
-            "angle": int(self.angle_step.value()),
-            "clip": float(self.clip_db.value()),
-        }).to_dict()
+        values = super().collect_preset_values()
+        values["adf_model"] = self.adf_model.text().strip()
+        return values
+
+    def on_datasheet_template_selected(self, *_args) -> None:
+        super().on_datasheet_template_selected()
+        self._mark_project_dirty()
+        self.refresh_radiation_frequency_list()
+
+    def _reset_desk_plot_style(self) -> None:
+        if self.active_project_slug:
+            super()._reset_desk_plot_style()
+            self._mark_project_dirty()
 
     def current_preset_settings(self) -> PresetSettings:
         return PresetSettings.from_mapping(self.collect_preset_values())
@@ -4088,92 +4307,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._applying_preset_values = True
         try:
             self._apply_preset_values_unchecked(values)
+            if "adf_model" in values:
+                self.adf_model.setText(str(values["adf_model"]))
         finally:
             self._applying_preset_values = previous
-
-    def _apply_preset_values_unchecked(self, values: dict[str, object]) -> None:
-        def value_or_legacy(primary: str, legacy: str) -> object | None:
-            if primary in values:
-                return values[primary]
-            if legacy in values:
-                return values[legacy]
-            return None
-
-        if "smooth" in values: self.beam_smooth.setValue(int(values["smooth"]))
-        if "theta" in values: self.theta_window.setValue(float(values["theta"]))
-        if "adf_manufacturer" in values: self.adf_manufacturer.setText(str(values["adf_manufacturer"]))
-        if "adf_model" in values: self.adf_model.setText(str(values["adf_model"]))
-        if "smooth2" in values: self.plot_smooth.setValue(int(values["smooth2"]))
-        if "shared_xstep" in values: self.shared_xstep.setValue(float(values["shared_xstep"]))
-        if "shared_fmin" in values: self.shared_fmin.setValue(float(values["shared_fmin"]))
-        if "shared_fmax" in values: self.shared_fmax.setValue(float(values["shared_fmax"]))
-        if "shared_xlog" in values: self.shared_xlog.setChecked(bool(values["shared_xlog"]))
-        if "gain_ymin" in values: self.gain_ymin.setValue(float(values["gain_ymin"]))
-        if "gain_ymax" in values: self.gain_ymax.setValue(float(values["gain_ymax"]))
-        if "gain_y_step" in values: self.gain_y_step.setValue(float(values["gain_y_step"]))
-        if "beamwidth_ymin" in values: self.beamwidth_ymin.setValue(float(values["beamwidth_ymin"]))
-        if "beamwidth_ymax" in values: self.beamwidth_ymax.setValue(float(values["beamwidth_ymax"]))
-        if "beamwidth_y_step" in values: self.beamwidth_y_step.setValue(float(values["beamwidth_y_step"]))
-        if "beam_eff_ymin" in values: self.beam_eff_ymin.setValue(float(values["beam_eff_ymin"]))
-        if "beam_eff_ymax" in values: self.beam_eff_ymax.setValue(float(values["beam_eff_ymax"]))
-        if "beam_eff_y_step" in values: self.beam_eff_y_step.setValue(float(values["beam_eff_y_step"]))
-        if "vswr_ymin" in values: self.vswr_ymin.setValue(float(values["vswr_ymin"]))
-        if "vswr_ymax" in values: self.vswr_ymax.setValue(float(values["vswr_ymax"]))
-        if "vswr_ystep" in values: self.vswr_ystep.setValue(float(values["vswr_ystep"]))
-        if "vswr_smooth" in values: self.vswr_smooth.setValue(int(values["vswr_smooth"]))
-        if "compliance_fmin" in values: self.compliance_fmin.setValue(float(values["compliance_fmin"]))
-        if "compliance_fmax" in values: self.compliance_fmax.setValue(float(values["compliance_fmax"]))
-        if "compliance_omit_angle_range" in values: self.compliance_omit_angle_range.setText(str(values["compliance_omit_angle_range"]))
-        if "compliance_sector_width" in values: self.compliance_sector_width.setValue(float(values["compliance_sector_width"]))
-        if "compliance_sector_center" in values: self.compliance_sector_center.setValue(float(values["compliance_sector_center"]))
-        if "grid_color" in values: self.plot_grid.set_color(str(values["grid_color"]))
-        cartesian_grid_line_width = value_or_legacy("cartesian_grid_line_width", "plot_grid_line_width")
-        if cartesian_grid_line_width is not None: self.cartesian_grid_line_width.setValue(float(cartesian_grid_line_width))
-        polar_grid_line_width = value_or_legacy("polar_grid_line_width", "plot_grid_line_width")
-        if polar_grid_line_width is not None: self.polar_grid_line_width.setValue(float(polar_grid_line_width))
-        cartesian_line_width = value_or_legacy("cartesian_line_width", "plot_line_width")
-        if cartesian_line_width is not None: self.cartesian_line_width.setValue(float(cartesian_line_width))
-        if "cartesian_figure_width" in values: self.cartesian_figure_width.setValue(float(values["cartesian_figure_width"]))
-        if "cartesian_figure_height" in values: self.cartesian_figure_height.setValue(float(values["cartesian_figure_height"]))
-        if "polar_figure_size" in values: self.polar_figure_size.setValue(float(values["polar_figure_size"]))
-        polar_line_width = value_or_legacy("polar_line_width", "plot_line_width")
-        if polar_line_width is not None: self.polar_line_width.setValue(float(polar_line_width))
-        cartesian_font_size = value_or_legacy("cartesian_font_size", "plot_font_size")
-        if cartesian_font_size is not None: self.cartesian_font_size.setValue(float(cartesian_font_size))
-        polar_font_size = value_or_legacy("polar_font_size", "plot_font_size")
-        if polar_font_size is not None: self.polar_font_size.setValue(float(polar_font_size))
-        cartesian_legend_font_size = value_or_legacy("cartesian_legend_font_size", "plot_legend_font_size")
-        if cartesian_legend_font_size is not None: self.cartesian_legend_font_size.setValue(float(cartesian_legend_font_size))
-        polar_legend_font_size = value_or_legacy("polar_legend_font_size", "plot_legend_font_size")
-        if polar_legend_font_size is not None: self.polar_legend_font_size.setValue(float(polar_legend_font_size))
-        if "plot_line_1" in values: self.plot_line1.set_color(str(values["plot_line_1"]))
-        if "plot_line_2" in values: self.plot_line2.set_color(str(values["plot_line_2"]))
-        if "polar_azimuth_line_1_color" in values or "plot_line_1" in values:
-            self.polar_azimuth_line1.set_color(str(values.get("polar_azimuth_line_1_color", values.get("plot_line_1"))))
-        if "polar_azimuth_line_2_color" in values or "plot_line_2" in values:
-            self.polar_azimuth_line2.set_color(str(values.get("polar_azimuth_line_2_color", values.get("plot_line_2"))))
-        if "polar_elevation_line_1_color" in values or "plot_line_1" in values:
-            self.polar_elevation_line1.set_color(str(values.get("polar_elevation_line_1_color", values.get("plot_line_1"))))
-        if "polar_elevation_line_2_color" in values or "plot_line_2" in values:
-            self.polar_elevation_line2.set_color(str(values.get("polar_elevation_line_2_color", values.get("plot_line_2"))))
-        if "polar_azimuth_line_1_style" in values: self.polar_azimuth_line1.set_style(str(values["polar_azimuth_line_1_style"]))
-        if "polar_azimuth_line_2_style" in values: self.polar_azimuth_line2.set_style(str(values["polar_azimuth_line_2_style"]))
-        if "polar_elevation_line_1_style" in values: self.polar_elevation_line1.set_style(str(values["polar_elevation_line_1_style"]))
-        if "polar_elevation_line_2_style" in values: self.polar_elevation_line2.set_style(str(values["polar_elevation_line_2_style"]))
-        if "beamwidth_3db_color" in values: self.beamwidth_3db_color.set_color(str(values["beamwidth_3db_color"]))
-        if "beamwidth_6db_color" in values: self.beamwidth_6db_color.set_color(str(values["beamwidth_6db_color"]))
-        if "beamwidth_10db_color" in values: self.beamwidth_10db_color.set_color(str(values["beamwidth_10db_color"]))
-        if "gain_legend_labels" in values: self.gain_legend_labels.setText(str(values["gain_legend_labels"]))
-        if "beamwidth_legend_labels" in values: self.beamwidth_legend_labels.setText(str(values["beamwidth_legend_labels"]))
-        if "beam_eff_legend_labels" in values: self.beam_eff_legend_labels.setText(str(values["beam_eff_legend_labels"]))
-        if "vswr_legend_labels" in values: self.vswr_legend_labels.setText(str(values["vswr_legend_labels"]))
-        if "datasheet_template" in values:
-            self.refresh_datasheet_template_options(str(values["datasheet_template"]))
-            self.store.set("datasheet_template", self.selected_datasheet_template_name())
-        if "pdf_metadata_author" in values: self.pdf_metadata_author.setText(str(values["pdf_metadata_author"]))
-        if "rings" in values: self.rings.setText(str(values["rings"]))
-        if "angle" in values: self.angle_step.setValue(int(values["angle"]))
-        if "clip" in values: self.clip_db.setValue(float(values["clip"]))
 
     def _preview_preset_changes(self, title: str, description: str, changes: list[str], action: str) -> bool:
         dialog = QDialog(self)
@@ -4234,7 +4371,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         layout.addWidget(heading("Apply shared preset", page=True))
         chooser = QComboBox(accessibleName="Shared preset")
         chooser.addItems(self.preset_names())
-        index = chooser.findText(self.current_preset_name())
+        index = chooser.findText(self.project_active_preset or self.current_preset_name())
         if index >= 0:
             chooser.setCurrentIndex(index)
         layout.addWidget(chooser)
@@ -4271,7 +4408,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         layout.addWidget(buttons)
         if dialog.exec() == QDialog.Accepted:
             name = chooser.currentText()
-            self.refresh_preset_list(select_name=name)
             self._apply_shared_preset(name, self._preset_copy_values(self.global_presets[name]))
 
     def _apply_shared_preset(self, name: str, values: dict[str, object]) -> None:
@@ -4288,7 +4424,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         changes = self._settings_diff_items(before, after)
         if not self._preview_preset_changes(
             "Apply shared preset",
-            f"Copy settings from '{name}' into '{self.active_project_name}'? "
+            f"Copy the saved settings from '{name}' into '{self.active_project_name}'? "
             "The values below will replace the current project values. Use Save project to keep the changes.",
             changes,
             "Apply preset",
@@ -4307,6 +4443,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         if name in self.global_presets:
             QMessageBox.information(self, "Preset Exists", f"A preset named '{name}' already exists.")
             return
+        if not self._confirm_pending_preset_changes("creating a preset"):
+            return
         values = self._shared_values_from_project()
         if self._write_shared_preset(name, values):
             self.refresh_preset_list(select_name=name)
@@ -4322,24 +4460,17 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.global_presets[name] = values
         return True
 
-    def save_preset(self) -> None:
-        name = self.current_preset_name()
-        if not self.active_project_slug or name not in self.global_presets:
-            return
-        values = self._shared_values_from_project()
-        before = dict(self.global_presets[name])
-        before.pop("adf_model", None)
-        changes = self._settings_diff_items(before, values)
-        if not self._preview_preset_changes(
-            "Update shared preset",
-            f"Replace the reusable settings in '{name}' with values from '{self.active_project_name}'? "
-            "This affects future applications of the preset.",
-            changes,
-            "Update shared preset",
-        ):
-            return
-        if self._write_shared_preset(name, values):
-            self.status(f"Shared preset '{name}' updated")
+    def save_preset(self) -> bool:
+        if not self._preset_editor_is_dirty():
+            return True
+        name = self._preset_editor_name
+        values = self.preset_editor.values()
+        if not self._write_shared_preset(name, values):
+            return False
+        self._preset_editor_baseline = values
+        self._update_preset_editor_state()
+        self.status(f"Shared preset '{name}' saved")
+        return True
 
     def rename_preset(self) -> None:
         name = self.current_preset_name()
@@ -4352,6 +4483,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             return
         if new_name in self.global_presets:
             QMessageBox.information(self, "Preset Exists", f"A preset named '{new_name}' already exists.")
+            return
+        if not self._confirm_pending_preset_changes("renaming the preset"):
             return
         try:
             self._preserve_legacy_preset_settings({name})
@@ -4368,6 +4501,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             QMessageBox.information(self, "No Preset Selected", "Select a preset to delete.")
             return
         if QMessageBox.question(self, "Delete Preset", f"Delete preset '{name}'?") != QMessageBox.Yes:
+            return
+        if not self._confirm_pending_preset_changes("deleting the preset"):
             return
         try:
             self._preserve_legacy_preset_settings({name})
@@ -4396,12 +4531,16 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             self, "Replace Shared Presets", f"Replace these shared presets?\n\n{', '.join(existing)}"
         ) != QMessageBox.Yes:
             return
+        replaces_selected = self._preset_editor_name in imported
+        if replaces_selected and not self._confirm_pending_preset_changes("replacing the preset"):
+            return
+        reload = False
         for name, values in imported.items():
             if not self._write_shared_preset(name, values):
-                self.refresh_preset_list(select_name=self.current_preset_name())
+                self.refresh_preset_list(reload=reload)
                 return
-        self._mark_project_dirty()
-        self.refresh_preset_list(select_name=self.current_preset_name())
+            reload = reload or name == self._preset_editor_name
+        self.refresh_preset_list(reload=reload)
         QMessageBox.information(self, "Presets Imported", f"Imported {len(imported)} preset(s).")
 
     def export_presets(self) -> None:
@@ -4711,7 +4850,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             pass
 
     def closeEvent(self, e):
-        if not self._confirm_pending_project_changes("exiting"):
+        if not self._confirm_pending_project_changes("exiting") or not self._confirm_pending_preset_changes("exiting"):
             e.ignore()
             return
         self._closing_app = True

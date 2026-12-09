@@ -358,7 +358,8 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertTrue(self.window.project_run_vswr_action.isEnabled())
         self.assertEqual(self.window.desk_run_action.text(), "Fix input")
         self.window.desk_run_action.click()
-        self.assertEqual(self.window.workflow_tabs.tabText(self.window.workflow_tabs.currentIndex()), "Processing")
+        self.assertEqual(self.window.workflow_tabs.tabText(self.window.workflow_tabs.currentIndex()), "Overrides")
+        self.assertEqual(self.window.override_tabs.tabText(self.window.override_tabs.currentIndex()), "Processing")
         with mock.patch("antenna_toolkit_studio.QMessageBox.warning") as warning:
             self.window.run_full()
         self.assertIn(blockers[0], warning.call_args.args[2])

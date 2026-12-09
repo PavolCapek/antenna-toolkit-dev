@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtWidgets import QLabel
 
 from studio_dirty_state_base import *
 
@@ -12,16 +13,73 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
     def test_workspace_shows_explicit_preset_actions_and_project_save_status(self) -> None:
         self.assertEqual(self.window.project_save_state_indicator.text(), "Project saved")
         self.assertFalse(self.window.preset_apply_button.isEnabled())
-        self.assertFalse(self.window.preset_update_action.isEnabled())
+        self.assertFalse(self.window.preset_save_button.isEnabled())
         self.window.global_presets["Preset A"] = {"smooth": 9}
         self.window.refresh_preset_list(select_name="Preset A")
 
         self.assertTrue(self.window.preset_apply_button.isEnabled())
-        self.assertTrue(self.window.preset_update_action.isEnabled())
-        self.assertIn("Save project", self.window.preset_state_label.text())
+        self.assertFalse(self.window.preset_save_button.isEnabled())
+        self.window.preset_editor.beam_smooth.setValue(8)
+        self.assertTrue(self.window.preset_save_button.isEnabled())
+        self.assertIn("Unsaved preset", self.window.preset_state_label.text())
+        self.assertFalse(self.window.has_unsaved_project_changes())
         self.window.beam_smooth.setValue(9)
         self.window.flush_derived_paths_refresh()
         self.assertEqual(self.window.project_save_state_indicator.text(), "Project has unsaved changes")
+
+    def test_processing_columns_align_and_stack_without_large_gaps(self) -> None:
+        self.window.show()
+        self.window._select_workflow_tab("Processing")
+        panel = self.window.processing_panel
+        left, right = panel._cards
+        frequency = left.layout().itemAt(0).widget()
+        smoothing = left.layout().itemAt(1).widget()
+        for width, columns in ((1500, 2), (960, 1)):
+            self.window.resize(width, 800)
+            self.app.processEvents()
+            self.assertEqual(panel._columns, columns)
+            self.assertEqual(smoothing.y() - frequency.geometry().bottom() - 1, left.layout().spacing())
+            if columns == 2:
+                self.assertEqual(left.y(), right.y())
+            else:
+                self.assertLess(left.y(), right.y())
+            self.assertEqual(self.window.override_tabs.currentWidget().horizontalScrollBar().maximum(), 0)
+
+    def test_readiness_routes_from_presets_to_project_fields(self) -> None:
+        self.window.setup_sections.setCurrentIndex(1)
+        self.window._focus_desk_issue("missing_template")
+        self.assertEqual(self.window.setup_sections.currentIndex(), 0)
+        self.assertEqual(self.window.workflow_tabs.currentIndex(), 2)
+        self.assertEqual(self.window.override_tabs.tabText(self.window.override_tabs.currentIndex()), "PDF settings")
+        self.assertEqual(self.window.store.get("desk_override_tab_name"), "PDF settings")
+
+        self.window._focus_desk_issue("invalid_technical_data_sheet")
+        document = self.window.workflow_tabs.currentWidget()
+        self.assertTrue(document.isAncestorOf(self.window.technical_sheet_combo))
+        self.assertNotIn("Datasheet output", [label.text() for label in document.findChildren(QLabel)])
+
+    def test_setup_restores_legacy_plot_style_under_overrides(self) -> None:
+        self.window.store.set("desk_setup_tab_name", "Plot style")
+        root = Path(self.temp_dir.name)
+        with (
+            mock.patch.object(studio_module, "STATE_FILE", root / "studio-state.json"),
+            mock.patch.object(studio_module, "ProjectStore", return_value=self.window.project_store),
+            mock.patch.object(studio_module, "preset_storage_dir", return_value=root / "Presets"),
+            mock.patch.object(studio_module, "legacy_preset_storage_dirs", return_value=[]),
+        ):
+            reopened = ModernMainWindow()
+        try:
+            self.assertEqual(reopened.setup_sections.currentIndex(), 0)
+            self.assertEqual(reopened.workflow_tabs.currentIndex(), 2)
+            self.assertEqual(reopened.override_tabs.tabText(reopened.override_tabs.currentIndex()), "Plot style")
+            reopened.setup_sections.setCurrentIndex(1)
+            reopened.preset_editor.setCurrentIndex(3)
+            self.assertEqual(reopened.store.get("desk_setup_section"), "Presets")
+            self.assertEqual(reopened.store.get("desk_preset_tab_name"), "PDF settings")
+        finally:
+            reopened.close()
+            reopened.deleteLater()
+            self.app.sendPostedEvents(reopened, QEvent.Type.DeferredDelete)
 
     def test_project_unsaved_indicator_lists_added_far_field_file(self) -> None:
         self.window._add_ffs_files(["Input data/a.ffs"])

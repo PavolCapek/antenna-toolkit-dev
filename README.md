@@ -114,10 +114,10 @@ python antenna_toolkit_studio.py
 ### 1. Set up a project
 
 - Create or select a project from the sidebar. A new project can start from defaults or a shared preset.
-- In **Project setup → Sources**, add CST far-field files and set their port labels. Select the Touchstone file and Technical data workbook or Google Sheet in their own sections.
-- In **Document**, choose the template and worksheet, then click frequencies to move them between **Unselected** and **Selected**. An empty selection omits radiation patterns from the PDF. **Project defaults** restores the template's automatic selection.
-- Use **Processing**, **Y-Axis Ranges**, and **Plot style** for detailed settings. **Apply preset** previews changes before copying settings into the project.
-- **Save project** stores the current settings and sources in `Projects\<project>\project.json`.
+- In **Project setup → Project → Sources**, add CST far-field files and set their port labels. Select the Touchstone file and Technical data workbook or Google Sheet in their own sections.
+- In **Document**, select the technical worksheet and enter the ADF model if needed. Click frequencies to move them between **Unselected** and **Selected**. An empty selection omits radiation patterns from the PDF. **Project defaults** restores the template's automatic selection.
+- Use **Overrides** to adjust processing, Y-axis ranges, plot style, or PDF settings for the active project. **Save project** stores its inputs and effective settings in `Projects\<project>\project.json`.
+- In **Presets**, edit reusable settings and select **Save preset** to write them to `Presets/`. **Apply preset** previews and copies saved preset values to the active project. Use **Save project** to keep the applied settings.
 
 ### 2. Generate the PDF
 
@@ -228,7 +228,7 @@ Numeric cells are written as real numbers, not strings.
 
 The Compliance stage evaluates every enabled `.ffs` file and every frequency
 sample available in each file. The Standards compliance controls on the
-Processing tab can limit the calculation to an independent minimum and maximum
+**Processing** page under **Overrides** can limit the calculation to an independent minimum and maximum
 frequency in GHz. Its workbook contains:
 
 - a per-frequency summary with the best ETSI RPE class, ETSI XPD category, and FCC performance standard passed

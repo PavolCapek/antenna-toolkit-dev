@@ -230,7 +230,7 @@ class GenerationDeskMixin:
         setup_header.addWidget(self.desk_apply_preset)
         setup_header.addWidget(self.project_save_button)
         setup_layout.addLayout(setup_header)
-        setup_layout.addWidget(self.workflow_tabs, 1)
+        setup_layout.addWidget(self.setup_sections, 1)
         self.desk_pages.addWidget(setup)
         self.desk_pages.addWidget(generate_page)
         self.desk_outputs = QStackedWidget()
@@ -261,6 +261,7 @@ class GenerationDeskMixin:
         self.desk_status = detail()
         self.statusBar().addWidget(self.desk_status, 1)
         self.statusBar().addPermanentWidget(self.project_save_state_indicator)
+        self.statusBar().messageChanged.connect(lambda message: self.desk_status.setVisible(not message))
 
     def refresh_desk_icons(self) -> None:
         for button in self.desk_nav.buttons():
@@ -284,7 +285,7 @@ class GenerationDeskMixin:
         if code == "missing_project":
             self.create_project()
         elif code == "missing_template":
-            self._show_document_tab()
+            self._select_workflow_tab("PDF settings")
             self.datasheet_template_combo.setFocus()
         elif code == "invalid_technical_data_sheet":
             self._show_document_tab()
@@ -674,18 +675,6 @@ class GenerationDeskMixin:
         self.desk_new_project.setVisible(not self.active_project_slug)
         self.desk_apply_preset.setEnabled(bool(self.active_project_slug and self.global_presets and not active))
         self.desk_sources.setEnabled(bool(self.active_project_slug and not active))
-        if self.active_project_slug:
-            self.desk_document_filename.setText(self.deduced_datasheet_output().name)
-            count = len(self.selected_radiation_frequencies() or [])
-            summary = (
-                f"{self.datasheet_template_combo.currentText()}\n"
-                f"{count} radiation frequencies\n"
-                f"{issues[0].message if issues else 'Ready to generate'}"
-            )
-        else:
-            self.desk_document_filename.setText("Datasheet PDF")
-            summary = "Select a project to configure the document."
-        self.desk_document_summary.setText(summary)
         self.desk_active_preset.setText(self.project_active_preset or "No shared preset applied")
         self._refresh_desk_sources(issues)
         self._refresh_desk_generate(plan, issues, active)

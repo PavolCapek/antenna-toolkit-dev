@@ -30,36 +30,37 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         self.assertEqual(first_saved_settings["smooth"], 9)
         self.assertEqual(first_saved_settings["adf_model"], "Project model")
 
-        self.window.cartesian_grid_line_width.setValue(1.4)
-        self.window.polar_grid_line_width.setValue(1.1)
-        self.window.cartesian_line_width.setValue(3.4)
-        self.window.cartesian_figure_width.setValue(10.5)
-        self.window.cartesian_figure_height.setValue(4.2)
-        self.window.polar_line_width.setValue(2.8)
-        self.window.cartesian_font_size.setValue(12.5)
-        self.window.polar_font_size.setValue(11.5)
-        self.window.cartesian_legend_font_size.setValue(14.0)
-        self.window.polar_legend_font_size.setValue(13.0)
-        self.window.polar_azimuth_line1.set_color("#101010")
-        self.window.polar_azimuth_line1.set_style("dashed")
-        self.window.polar_azimuth_line2.set_color("#202020")
-        self.window.polar_azimuth_line2.set_style("solid")
-        self.window.polar_elevation_line1.set_color("#303030")
-        self.window.polar_elevation_line1.set_style("solid")
-        self.window.polar_elevation_line2.set_color("#404040")
-        self.window.polar_elevation_line2.set_style("dashed")
-        self.window.pdf_metadata_author.setText("Custom Datasheet Author")
-        self.app.processEvents()
+        editor = self.window.preset_editor
+        self.window.pdf_metadata_author.setText("Project Author")
+        editor.beam_smooth.setValue(14)
+        editor.cartesian_grid_line_width.setValue(1.4)
+        editor.polar_grid_line_width.setValue(1.1)
+        editor.cartesian_line_width.setValue(3.4)
+        editor.cartesian_figure_width.setValue(10.5)
+        editor.cartesian_figure_height.setValue(4.2)
+        editor.polar_line_width.setValue(2.8)
+        editor.cartesian_font_size.setValue(12.5)
+        editor.polar_font_size.setValue(11.5)
+        editor.cartesian_legend_font_size.setValue(14.0)
+        editor.polar_legend_font_size.setValue(13.0)
+        editor.polar_azimuth_line1.set_color("#101010")
+        editor.polar_azimuth_line1.set_style("dashed")
+        editor.polar_azimuth_line2.set_color("#202020")
+        editor.polar_azimuth_line2.set_style("solid")
+        editor.polar_elevation_line1.set_color("#303030")
+        editor.polar_elevation_line1.set_style("solid")
+        editor.polar_elevation_line2.set_color("#404040")
+        editor.polar_elevation_line2.set_style("dashed")
+        editor.pdf_metadata_author.setText("Custom Datasheet Author")
 
-        with mock.patch.object(self.window, "_preview_preset_changes", return_value=False):
-            self.window.preset_update_action.trigger()
         self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["smooth"], original["smooth"])
-        with mock.patch.object(self.window, "_preview_preset_changes", return_value=True):
-            self.window.preset_update_action.trigger()
+        self.assertEqual(self.window.pdf_metadata_author.text(), "Project Author")
+        self.assertTrue(self.window.preset_save_button.isEnabled())
+        self.window.preset_save_button.click()
 
         self.assertTrue(self.window.has_unsaved_project_changes())
         self.assertNotIn("adf_model", self.window.preset_store.load_presets()["Preset A"])
-        self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["smooth"], self.window.beam_smooth.value())
+        self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["smooth"], 14)
         self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["cartesian_grid_line_width"], 1.4)
         self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["polar_grid_line_width"], 1.1)
         self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["cartesian_line_width"], 3.4)
@@ -94,10 +95,18 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         self.assertEqual(loaded_before_second_save.settings, first_saved_settings)
         self.assertEqual(loaded_before_second_save.active_preset, "")
 
-    def test_document_tab_contains_preset_backed_author_field(self) -> None:
+    def test_pdf_settings_are_in_project_overrides_and_presets(self) -> None:
         tabs = [self.window.workflow_tabs.tabText(index) for index in range(self.window.workflow_tabs.count())]
 
-        self.assertEqual(tabs, ["Sources", "Document", "Processing", "Y-Axis Ranges", "Plot style"])
+        self.assertEqual(tabs, ["Sources", "Document", "Overrides"])
+        overrides = self.window.override_tabs
+        self.assertEqual(
+            [overrides.tabText(index) for index in range(overrides.count())],
+            ["Processing", "Y-Axis Ranges", "Plot style", "PDF settings"],
+        )
+        self.assertTrue(overrides.widget(3).isAncestorOf(self.window.pdf_metadata_author))
+        self.assertTrue(self.window.workflow_tabs.widget(1).isAncestorOf(self.window.adf_model))
+        self.assertTrue(self.window.preset_editor.widget(3).isAncestorOf(self.window.preset_editor.pdf_metadata_author))
         self.assertGreaterEqual(self.window.datasheet_template_combo.findData("Datasheet - RFE.pdf"), 0)
         self.assertEqual(self.window.collect_preset_values()["datasheet_template"], "Datasheet - RFE.pdf")
         self.assertNotIn("datasheet_type", self.window.collect_preset_values())
@@ -152,13 +161,13 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         preset_name = "Compliance Preset"
         self._select_preset(preset_name, self.window.collect_preset_values())
 
-        self.window.compliance_fmin.setValue(4.9)
-        self.window.compliance_fmax.setValue(6.1)
-        self.window.compliance_omit_angle_range.setText("178-180")
-        self.window.compliance_sector_width.setValue(90.0)
-        self.window.compliance_sector_center.setValue(5.5)
-        with mock.patch.object(self.window, "_preview_preset_changes", return_value=True):
-            self.window.save_preset()
+        editor = self.window.preset_editor
+        editor.compliance_fmin.setValue(4.9)
+        editor.compliance_fmax.setValue(6.1)
+        editor.compliance_omit_angle_range.setText("178-180")
+        editor.compliance_sector_width.setValue(90.0)
+        editor.compliance_sector_center.setValue(5.5)
+        self.window.preset_save_button.click()
         self.app.processEvents()
 
         loaded = self.window.preset_store.load_presets()[preset_name]
@@ -213,6 +222,7 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         self._select_preset("Preset A", original_preset)
         self.window.beam_smooth.setValue(17)
         self.window.adf_model.setText("Project model")
+        self.window.preset_editor.beam_smooth.setValue(20)
         self.window._add_ffs_files([{"path": "Input data/sample.ffs", "enabled": True, "port_label": "H"}])
         self.window._set_touchstone("Input data/sample.s1p")
         self.window._set_technical_data("Input data/technical.xlsx")
@@ -253,8 +263,65 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         self.window.preset_combo.setCurrentIndex(self.window.preset_combo.findData("Preset A"))
         self.assertEqual(self.window.current_preset_name(), "Preset A")
         self.assertFalse(self.window.preset_apply_button.isEnabled())
-        self.assertFalse(self.window.preset_new_button.isEnabled())
+        self.assertFalse(self.window.preset_new_action.isEnabled())
         self.assertTrue(self.window.preset_rename_action.isEnabled())
+        self.window.preset_editor.beam_smooth.setValue(15)
+        self.window.preset_save_button.click()
+        self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["smooth"], 15)
+
+    def test_preset_draft_survives_navigation_and_guards_switching(self) -> None:
+        self._select_preset("First", {"smooth": 11})
+        self._select_preset("Second", {"smooth": 12})
+        combo = self.window.preset_combo
+        editor = self.window.preset_editor
+        editor.beam_smooth.setValue(15)
+
+        self.window.setup_sections.setCurrentIndex(1)
+        self.window._select_workflow_tab("Document")
+        self.window.setup_sections.setCurrentIndex(1)
+        self.assertEqual(editor.beam_smooth.value(), 15)
+        self.assertFalse(self.window.has_unsaved_project_changes())
+
+        for answer in (QMessageBox.Cancel, QMessageBox.Save):
+            with mock.patch.object(QMessageBox, "question", return_value=answer):
+                combo.setCurrentIndex(combo.findData("First"))
+            if answer == QMessageBox.Cancel:
+                self.assertEqual(combo.currentData(), "Second")
+                self.assertEqual(editor.beam_smooth.value(), 15)
+                self.assertEqual(self.window.preset_store.load_presets()["Second"]["smooth"], 12)
+        self.assertEqual(editor.beam_smooth.value(), 11)
+        self.assertEqual(self.window.preset_store.load_presets()["Second"]["smooth"], 15)
+        self.assertFalse(self.window.preset_save_button.isEnabled())
+
+        editor.beam_smooth.setValue(16)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Discard):
+            combo.setCurrentIndex(combo.findData("Second"))
+        self.assertEqual(self.window.preset_store.load_presets()["First"]["smooth"], 11)
+        self.assertEqual(editor.beam_smooth.value(), 15)
+
+    def test_preset_draft_guards_close_and_import_replacement(self) -> None:
+        self._select_preset("Preset A", {"smooth": 11})
+        editor = self.window.preset_editor
+        editor.beam_smooth.setValue(15)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Cancel):
+            self.assertFalse(self.window.close())
+        self.assertEqual(editor.beam_smooth.value(), 15)
+
+        import_file = Path(self.temp_dir.name) / "replacement.json"
+        import_file.write_text(json.dumps({"Preset A": {"smooth": 18}}), encoding="utf-8")
+        for answer in (QMessageBox.Cancel, QMessageBox.Discard):
+            with (
+                mock.patch.object(studio_module.QFileDialog, "getOpenFileName", return_value=(str(import_file), "")),
+                mock.patch.object(QMessageBox, "question", side_effect=[QMessageBox.Yes, answer]),
+                mock.patch.object(QMessageBox, "information"),
+            ):
+                self.window.import_presets()
+            if answer == QMessageBox.Cancel:
+                self.assertEqual(editor.beam_smooth.value(), 15)
+                self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["smooth"], 11)
+        self.assertEqual(editor.beam_smooth.value(), 18)
+        self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["smooth"], 18)
+        self.assertFalse(self.window.preset_save_button.isEnabled())
 
     def test_save_as_preset_leaves_the_project_as_it_was(self) -> None:
         self.window.beam_smooth.setValue(13)
@@ -262,7 +329,7 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         before = self.window.current_project().to_dict()
 
         with mock.patch("antenna_toolkit_studio.QInputDialog.getText", return_value=("New Preset", True)):
-            self.window.preset_new_button.click()
+            self.window.preset_new_action.trigger()
 
         self.assertEqual(self.window.current_project().to_dict(), before)
         new_preset = self.window.preset_store.load_presets()["New Preset"]
@@ -273,10 +340,8 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         self._select_preset("Preset A", {"smooth": 7})
         legacy = ProjectRecord(name="Legacy", slug="legacy", schema_version=7, active_preset="Preset A")
         self.window.project_store.save_project(legacy)
-        self.window.beam_smooth.setValue(13)
-
-        with mock.patch.object(self.window, "_preview_preset_changes", return_value=True):
-            self.window.preset_update_action.trigger()
+        self.window.preset_editor.beam_smooth.setValue(13)
+        self.window.preset_save_button.click()
 
         self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["smooth"], 13)
         self.window.refresh_project_list(select_slug=legacy.slug)
