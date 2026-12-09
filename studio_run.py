@@ -377,7 +377,10 @@ class StudioRunMixin:
         if "datasheet" in stage_keys and technical_data and self._technical_sheet_override:
             sheets = self.local_technical_sheet_names()
             if sheets and self._technical_sheet_override not in sheets:
-                issues.append(PreflightIssue("invalid_technical_data_sheet", "Select an available Technical data sheet."))
+                issues.append(PreflightIssue(
+                    "invalid_technical_data_sheet",
+                    f"The saved worksheet '{self._technical_sheet_override}' is missing. Choose the workbook again to use its first worksheet.",
+                ))
         self._cache_set(cache_key, issues)
         return issues
 

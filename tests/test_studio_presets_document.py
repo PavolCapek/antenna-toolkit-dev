@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtWidgets import QComboBox
 
 from studio_dirty_state_base import *
 from studio_desk import DeskPage
@@ -52,7 +53,7 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
     def test_project_has_only_project_fields(self) -> None:
         document = self.window.desk_pages.widget(DeskPage.PROJECT_DOCUMENT)
         self.assertTrue(document.isAncestorOf(self.window.adf_model))
-        self.assertTrue(document.isAncestorOf(self.window.technical_sheet_combo))
+        self.assertFalse(document.findChildren(QComboBox))
         editor = self.window.preset_editor
         pdf_settings = next(editor.widget(i) for i in range(editor.count()) if editor.tabText(i) == "PDF settings")
         self.assertTrue(pdf_settings.isAncestorOf(editor.pdf_metadata_author))

@@ -396,9 +396,6 @@ class GenerationDeskMixin:
         elif code == "missing_template":
             if self._show_project_preset("PDF settings"):
                 self.preset_editor.datasheet_template_combo.setFocus()
-        elif code == "invalid_technical_data_sheet":
-            self._show_document_tab()
-            self.technical_sheet_combo.setFocus()
         elif code.startswith(("invalid_frequency", "invalid_compliance", "missing_compliance")):
             if self._show_project_preset("Processing"):
                 editor = self.preset_editor

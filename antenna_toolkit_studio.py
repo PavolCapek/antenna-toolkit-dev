@@ -2025,7 +2025,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
 
         technical_data_card = Card(
             "Technical data (optional)",
-            help_text="Add an Excel workbook or Google Sheet to fill in the datasheet specifications. With no source selected, missing details appear as placeholders.",
+            help_text="Add a source for the datasheet specifications. Studio uses the first Excel worksheet or the Datasheet tab in Google Sheets by default. With no source, missing details appear as placeholders.",
         )
         technical_data_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.technical_data_mode = QTabBar()
@@ -2074,15 +2074,12 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.adf_model = QLineEdit(str(self.store.get("adf_model", "")))
         self.adf_model.setPlaceholderText("Project name when blank")
         self.adf_model.textChanged.connect(lambda v: self.store.set("adf_model", v))
-        self.technical_sheet_combo = QComboBox()
-        self.technical_sheet_combo.activated.connect(self._select_technical_sheet)
         document_card = Card("Document settings")
         document_form = QFormLayout()
         document_form.setContentsMargins(0, 0, 0, 0)
         document_form.setHorizontalSpacing(10)
         document_form.setVerticalSpacing(8)
         document_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        add_form_row(document_form, "Technical data sheet", self.technical_sheet_combo, "Choose the worksheet with the product details for the datasheet.")
         add_form_row(document_form, "ADF model", self.adf_model, "Set the antenna model printed in the ADF pattern file. Leave it blank to use the project name.")
         document_card.body.addLayout(document_form)
         document_lay.addWidget(document_card)
@@ -2209,28 +2206,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._technical_sheet_source = signature
         self._technical_sheet_names = names
         return names
-
-    def _refresh_technical_sheet_choices(self) -> None:
-        google = self.technical_data_is_google_sheet()
-        names = [("Default (Datasheet)" if google else "Automatic (workbook)", "")]
-        sheets = self.local_technical_sheet_names()
-        names.extend((sheet, sheet) for sheet in sheets)
-        value = self._technical_sheet_override
-        if value and value not in sheets:
-            names.append((f"{value} (missing)", value))
-        combo = self.technical_sheet_combo
-        with QSignalBlocker(combo):
-            items = [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]
-            if names != items:
-                combo.clear()
-                for label, key in names:
-                    combo.addItem(label, key)
-            combo.setCurrentIndex(combo.findData(value))
-        combo.setEnabled(bool(sheets or value))
-
-    def _select_technical_sheet(self, index: int) -> None:
-        self._technical_sheet_override = str(self.technical_sheet_combo.itemData(index) or "")
-        self._mark_project_dirty()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -3585,7 +3560,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             self.project_name.setText(f"{name}{suffix}" if name else "No project selected")
             self._update_google_credentials_button_state()
             self._sync_technical_data_mode()
-            self._refresh_technical_sheet_choices()
             self._refresh_project_summary()
             self._update_project_action_state()
             self.refresh_radiation_frequency_list()
@@ -4033,7 +4007,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._mark_project_dirty()
 
     def _set_technical_data(self, path: str) -> None:
-        before = self.selected_technical_data()
         if is_url(path):
             resolved = str(path).strip()
             self.technical_data_field.setText(resolved)
@@ -4041,8 +4014,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             resolved = str(resolve_workspace_path(path)) if path else ""
             self.technical_data_field.setText(display_workspace_path(resolved))
         self.store.set("technical_data_xlsx", resolved)
-        if resolved != before:
-            self._technical_sheet_override = ""
+        self._technical_sheet_override = ""
         self.technical_data_mode.setCurrentIndex(int(self.technical_data_is_google_sheet()))
         self._mark_project_dirty()
 

@@ -51,7 +51,7 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
                 self.assertEqual(right.width(), panel.width())
             self.assertEqual(editor.currentWidget().horizontalScrollBar().maximum(), 0)
 
-    def test_readiness_routes_from_presets_to_project_fields(self) -> None:
+    def test_readiness_routes_template_to_presets_and_saved_worksheet_to_sources(self) -> None:
         self.assign_preset(datasheet_template="Missing template.pdf")
         self.window._focus_desk_issue("missing_template")
         self.assertTrue(self.window.desk_nav.button(DeskPage.PRESETS).isChecked())
@@ -59,10 +59,9 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.assertEqual(self.window.store.get("desk_preset_tab_name"), "PDF settings")
 
         self.window._focus_desk_issue("invalid_technical_data_sheet")
-        document = self.window.desk_pages.currentWidget()
-        self.assertEqual(self.window.desk_pages.currentIndex(), DeskPage.PROJECT_DOCUMENT)
-        self.assertTrue(document.isAncestorOf(self.window.technical_sheet_combo))
-        self.assertNotIn("Datasheet output", [label.text() for label in document.findChildren(QLabel)])
+        sources = self.window.desk_pages.currentWidget()
+        self.assertEqual(self.window.desk_pages.currentIndex(), DeskPage.PROJECT_SOURCES)
+        self.assertTrue(sources.isAncestorOf(self.window.select_technical_data_button))
 
     def test_setup_restores_legacy_preset_page(self) -> None:
         self.window.store.set("desk_setup_tab_name", "Overrides")

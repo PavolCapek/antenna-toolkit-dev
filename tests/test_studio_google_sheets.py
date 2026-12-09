@@ -142,7 +142,7 @@ class StudioGoogleSheetsTests(StudioDirtyStateBase):
         ):
             self.window.run_full()
 
-        self.assertEqual(queued[-1], "datasheet")
+        self.assertEqual(queued[-2:], ["datasheet", "adf"])
         self.assertEqual(
             queued_args["datasheet"][queued_args["datasheet"].index("--technical-data-workbook") + 1],
             str(cached_xlsx),

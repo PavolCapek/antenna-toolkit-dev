@@ -178,9 +178,12 @@ class GenerationDeskTests(StudioDirtyStateBase):
         assert self.window.desk_headline.text() == "Could not start generation"
         assert self.window.desk_run_action.text() == "Retry failed step"
 
-    def test_source_controls_and_selected_worksheet_persist(self) -> None:
+    def test_existing_worksheet_override_is_preserved_until_source_is_reselected(self) -> None:
         workbook = self.configure_sources()
-        pd.DataFrame([["Product ID", "AT"]]).to_excel(workbook, sheet_name="Technical Data", header=False, index=False)
+        fields = pd.DataFrame([["Product ID", "AT"]])
+        with pd.ExcelWriter(workbook) as writer:
+            fields.to_excel(writer, sheet_name="First", header=False, index=False)
+            fields.to_excel(writer, sheet_name="Technical Data", header=False, index=False)
         self.window.refresh_derived_paths()
         source_row = self.window.desk_sources.item(0, 0)
         source_row.setCheckState(Qt.Unchecked)
@@ -188,15 +191,23 @@ class GenerationDeskTests(StudioDirtyStateBase):
         assert self.window.desk_sources.rowCount() == 1
         assert self.window.s2p_field.text().endswith("AT.s2p")
         assert self.window.desk_touchstone_state.text() == "Ready"
-        index = self.window.technical_sheet_combo.findData("Technical Data")
-        self.window.technical_sheet_combo.setCurrentIndex(index)
-        self.window.technical_sheet_combo.activated.emit(index)
         self.window.save_project_changes()
         project = self.window.project_store.load_project(self.project.slug)
-        assert project.technical_data_sheet == "Technical Data"
+        assert not project.technical_data_sheet
         assert project.ffs_items[0]["enabled"] is False
+        project.technical_data_sheet = "Technical Data"
         self.window._apply_project(project)
         assert self.window._technical_data_sheet_name() == "Technical Data"
+        self.window.save_active_project()
+        assert self.window.project_store.load_project(self.project.slug).technical_data_sheet == "Technical Data"
+
+        fields.to_excel(workbook, sheet_name="First", header=False, index=False)
+        issues = self.window._run_preflight_issues(["datasheet"])
+        assert any(issue.code == "invalid_technical_data_sheet" for issue in issues)
+        with mock.patch("antenna_toolkit_studio.QFileDialog.getOpenFileName", return_value=(str(workbook), "")):
+            self.window.select_technical_data_button.click()
+        assert not self.window._technical_data_sheet_name()
+        assert all(issue.code != "invalid_technical_data_sheet" for issue in self.window._run_preflight_issues(["datasheet"]))
 
     def test_pdf_review_reads_previous_pdf_and_allows_its_replacement(self) -> None:
         target = self.window.deduced_datasheet_output()

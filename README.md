@@ -114,8 +114,8 @@ python antenna_toolkit_studio.py
 ### 1. Set up a project
 
 - Select an existing project from **Active project** or click **New Project** below it. Choose a shared preset or use the built-in defaults.
-- Open **Project Sources** to add CST far-field files, set their port labels, and select the Touchstone file. Technical data is optional. Select a workbook or Google Sheet for product specifications, or use **Clear source** to generate with placeholders.
-- Open **Project Document** to select the technical worksheet or enter the ADF model. Click frequencies to move them between **Unselected** and **Selected**. An empty selection omits radiation patterns from the PDF. **Project defaults** restores the template's automatic selection.
+- Open **Project Sources** to add CST far-field files, set their port labels, and select the Touchstone file. For optional technical data, Studio reads the first Excel worksheet or the **Datasheet** tab in Google Sheets by default. Use **Clear source** to generate with placeholders.
+- Open **Project Document** to enter the ADF model. Click frequencies to move them between **Unselected** and **Selected**. An empty selection omits radiation patterns from the PDF. **Project defaults** restores the template's automatic selection.
 - **Use preset** previews a preset and links it to the active project. **Save project** stores the link and project-specific settings in `Projects\<project>\project.json`.
 - Edit processing, Y-axis ranges, plot style, and PDF settings in **Presets**. Plot styles are on the **Cartesian plots** and **Polar plots** tabs. Set the shared grid color under **Cartesian plots**.
 - **Save preset** updates every project linked to that preset. For a variation, use **Preset actions → Duplicate preset**, edit and save the copy, then link it to the project.
