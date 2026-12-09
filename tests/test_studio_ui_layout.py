@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QLabel, QPushButton, QScrollArea
 from studio_dirty_state_base import *
 from studio_desk import DeskPage
 from studio_help import InfoButton
+from studio_run import DATASHEET_STAGES
 
 
 pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
@@ -355,7 +356,7 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
                 self.window._update_layout_mode(force=True)
             self.assertEqual(self.window._compact_layout, compact)
             self.assertEqual(self.window.desk_rail.width(), rail)
-            self.assertEqual(self.window.desk_build_grid.rowCount(), 5)
+            self.assertEqual(self.window.desk_build_grid.rowCount(), len(DATASHEET_STAGES))
             self.assertEqual(self.window.console_toggle.text(), "Show Console")
             self.assertGreaterEqual(QApplication.font().pointSizeF(), 10.0)
 

@@ -90,6 +90,38 @@ class GenerationDeskTests(StudioDirtyStateBase):
         assert list(commands) == ["plot", "datasheet"]
         assert "--reuse-unchanged" in commands["plot"]
 
+    def test_legacy_beam_outputs_stay_current_and_adf_model_edit_only_queues_adf(self) -> None:
+        self.configure_sources()
+        window = self.window
+        for key in DATASHEET_STAGES:
+            for path in window._stage_output_files(key):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+        update_artifact_manifest(
+            window.project_results_dir(), window.deduced_beam_output().stem,
+            gain=build_asset_record(window._stage_output_files("plot")[0]),
+        )
+        for key in DATASHEET_STAGES:
+            window._stage_state(key).update(status="success", snapshot=window._current_stage_snapshot(key))
+        legacy = window._stage_state("beam")["snapshot"]
+        legacy_adf = window.project_run_state["stages"].pop("adf")["snapshot"]
+        legacy["settings"].update(legacy_adf["settings"])
+        legacy["tool_versions"].update(legacy_adf["tool_versions"])
+        window.refresh_derived_paths()
+        assert window.datasheet_build_plan() == {}
+
+        window.adf_model.setText("Different model")
+        window.flush_derived_paths_refresh()
+        assert list(window.datasheet_build_plan()) == ["adf"]
+        assert window._needed_rerun_stage_keys() == ["adf"]
+        assert not window._desk_pdf_stale
+        assert window.desk_run_action.text() == "Build ADF envelope"
+        with mock.patch.object(window, "_enqueue_stage_batch") as enqueue:
+            window.desk_run_action.click()
+        (key, command), = enqueue.call_args.args[0]
+        assert key == "adf"
+        assert command[command.index("--adf-model") + 1] == "Different model"
+
     def test_missing_manifest_plot_is_rebuilt_before_pdf_retry(self) -> None:
         self.configure_sources()
         window = self.window
@@ -127,7 +159,7 @@ class GenerationDeskTests(StudioDirtyStateBase):
         with mock.patch.object(window.proc, "enqueue") as enqueue:
             window.project_run_compliance_action.trigger()
         command = enqueue.call_args.args[0]
-        assert window.desk_build_grid.rowCount() == 6
+        assert window.desk_build_grid.rowCount() == len(DATASHEET_STAGES) + 1
         assert window.desk_build_grid.item(1, 0).text() == "Standards compliance"
         assert window.desk_build_grid.item(1, 1).text() == "Waiting"
         window.on_proc_step_started(command, "Compliance")

@@ -23,6 +23,7 @@ from path_utils import (
 
 THIS_DIR = Path(__file__).resolve().parent
 SCRIPT_BEAM = str(THIS_DIR / "beamwidth_xlsx.py")
+SCRIPT_ADF = str(THIS_DIR / "adf_export.py")
 SCRIPT_COMPLIANCE = str(THIS_DIR / "compliance_report.py")
 SCRIPT_EXTRACT = str(THIS_DIR / "extract_data_xlsx.py")
 SCRIPT_DATASHEET = str(THIS_DIR / "datasheet_pdf.py")
@@ -161,6 +162,12 @@ def app_state_dir() -> Path:
     else:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
     return base / "AntennaToolkit"
+
+
+def far_field_cache_dir() -> Path:
+    local = os.environ.get("LOCALAPPDATA") if os.name == "nt" else None
+    root = Path(local) / "AntennaToolkit" if local else app_state_dir()
+    return root / "far-field-cache"
 
 
 def resolve_state_file(filename: str, legacy_path: Path | None = None) -> Path:

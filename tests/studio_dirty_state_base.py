@@ -36,6 +36,7 @@ class StudioDirtyStateBase(unittest.TestCase):
         self.addCleanup(app_state.stop)
         with (
             mock.patch.object(studio_module, "STATE_FILE", root / "studio-state.json"),
+            mock.patch.object(studio_module, "far_field_cache_dir", return_value=root / "far-field-cache"),
             mock.patch.object(studio_module, "ProjectStore", return_value=ProjectStore(root)),
             mock.patch.object(studio_module, "preset_storage_dir", return_value=root / "Presets"),
             mock.patch.object(studio_module, "legacy_preset_storage_dirs", return_value=[]),

@@ -42,7 +42,7 @@ def collect_preflight_issues(
         return [PreflightIssue("missing_project", "Create or select a project first.")]
 
     requested = set(stage_keys)
-    needs_ffs = bool(requested & {"beam", "compliance", "plot", "datasheet"})
+    needs_ffs = bool(requested & {"beam", "adf", "compliance", "plot", "datasheet"})
     needs_frequency = bool(requested & {"extract", "plot", "vswr", "datasheet"})
     needs_touchstone = bool(requested & {"vswr", "datasheet"})
     needs_template = "datasheet" in requested
@@ -111,7 +111,7 @@ def collect_preflight_issues(
     if needs_frequency and not frequency_window_valid:
         issues.append(PreflightIssue("invalid_frequency_window", "Set a valid shared frequency window or clear it."))
 
-    if requested.intersection({"beam", "compliance"}) and not compliance_frequency_window_valid:
+    if requested.intersection({"adf", "compliance"}) and not compliance_frequency_window_valid:
         issues.append(
             PreflightIssue(
                 "invalid_compliance_frequency_window",

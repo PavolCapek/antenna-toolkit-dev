@@ -44,16 +44,16 @@ import argparse
 import csv
 import json
 import math
-import re
 import uuid
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Optional, Tuple
 
 import numpy as np
-from adf_export import ADFSample, build_adf_document, sample_from_rows, write_adf_file
+from adf_export import ADFSample, adf_port_label, build_adf_document, parse_port_labels, sample_from_rows, write_adf_file
+from far_field import FFSParseError, read_ffs_blocks, read_ffs_broadband, sample_columns
 from pipeline.atomic import StageWorkspace
 from pipeline.progress import emit_progress
-from pipeline.stages import RADIATION_PATTERN_FILES_DIR
+from pipeline.stages import BEAM_EXPORT_FOLDERS, RADIATION_PATTERN_FILES_DIR, adf_relative_path
 from workbook_metadata import (
     build_workbook_manifest,
     stable_input_id,
@@ -61,12 +61,7 @@ from workbook_metadata import (
     write_workbook_manifest,
 )
 
-Row = Tuple[float, float, complex, complex]  # (phi_deg, theta_deg, Etheta, Ephi)
 LinkCalcRow = Tuple[float, float, float]  # (phi_deg, theta_deg, gain_dBi)
-
-
-class FFSParseError(ValueError):
-    pass
 
 
 # ---------------------------
@@ -269,144 +264,6 @@ def build_mainlobe_mask(power_lin: np.ndarray, thetas_deg: np.ndarray,
     return mask, bounds
 
 
-# ---------------------------
-# Broadband .ffs parsing (CST v3 aware + fallback)
-# ---------------------------
-_FREQ_RE_FALLBACK = re.compile(r"(?i)freq[^0-9]*([0-9.eE+-]+)\s*([GMk]?Hz)?")
-
-
-def _unit_to_hz(u: Optional[str]) -> float:
-    if not u:
-        return 1.0
-    u = u.strip().lower()
-    if u == 'hz':
-        return 1.0
-    if u == 'khz':
-        return 1e3
-    if u == 'mhz':
-        return 1e6
-    if u == 'ghz':
-        return 1e9
-    return 1.0
-
-
-def _read_ffs_broadband_unvalidated(path: Path, freq_regex: Optional[str] = None) -> Dict[float, List[Row]]:
-    """Parse a CST .ffs file into {freq_Hz: [(phi, theta, Eθ, Eφ), ...]}."""
-    text = Path(path).read_text(errors='ignore')
-    lines = text.splitlines()
-
-    try:
-        def next_nonblank(j: int) -> int:
-            while j < len(lines) and not lines[j].strip():
-                j += 1
-            return j
-        j = next(i for i, L in enumerate(lines) if L.strip() == '// #Frequencies') + 1
-        j = next_nonblank(j)
-        nfreq = int(float(lines[j].strip())); j += 1
-        i = next(i for i, L in enumerate(lines) if 'Radiated/Accepted/Stimulated Power' in L) + 1
-        freqs_raw: List[float] = []
-        for _ in range(nfreq):
-            for _ in range(3):
-                i = next_nonblank(i); i += 1
-            i = next_nonblank(i)
-            try:
-                freqs_raw.append(float(lines[i].strip()))
-            except ValueError:
-                freqs_raw.append(float('nan'))
-            i += 1
-        block_hdr = '// >> Phi, Theta'
-        block_indices = [k for k, L in enumerate(lines) if block_hdr in L]
-        nblocks = min(len(block_indices), len(freqs_raw))
-        freqs_raw, block_indices = freqs_raw[:nblocks], block_indices[:nblocks]
-        by_freq: Dict[float, List[Row]] = {}
-        for b, hdr_idx in enumerate(block_indices):
-            m = hdr_idx - 1
-            while m >= 0 and 'Total #phi samples' not in lines[m]:
-                m -= 1
-            m += 1
-            while m < len(lines) and not lines[m].strip():
-                m += 1
-            dims = re.findall(r"([0-9]+)", lines[m])
-            if len(dims) >= 2:
-                nphi, ntheta = int(dims[0]), int(dims[1])
-            else:
-                nphi = ntheta = None  # type: ignore
-            r = hdr_idx + 1
-            rows: List[Row] = []
-            while r < len(lines) and '// >>' not in lines[r]:
-                parts = lines[r].split()
-                if len(parts) >= 6:
-                    try:
-                        phi, theta, etr, eti, epr, epi = map(float, parts[:6])
-                        rows.append((phi, theta, complex(etr, eti), complex(epr, epi)))
-                    except ValueError:
-                        pass
-                r += 1
-            freq_val = freqs_raw[b]
-            by_freq.setdefault(freq_val, []).extend(rows)
-        keys = list(by_freq.keys())
-        finite = [k for k in keys if math.isfinite(k)]
-        if finite and np.nanmedian(finite) < 1e6:
-            by_freq = {(f * 1e9 if math.isfinite(f) else f): v for f, v in by_freq.items()}
-        return by_freq
-    except Exception:
-        rx = re.compile(freq_regex) if freq_regex else _FREQ_RE_FALLBACK
-        by_freq: Dict[float, List[Row]] = {}
-        current_freq = None
-        for line in lines:
-            m = rx.search(line)
-            if m and not re.match(r"^[0-9.eE+\-\s]+$", line):
-                val = float(m.group(1)); unit = m.group(2) or ''
-                current_freq = val * _unit_to_hz(unit)
-                by_freq.setdefault(current_freq, [])
-                continue
-            parts = line.split()
-            if len(parts) >= 6:
-                try:
-                    phi, theta, etr, eti, epr, epi = map(float, parts[:6])
-                except ValueError:
-                    continue
-                if current_freq is None:
-                    continue
-                by_freq[current_freq].append((phi, theta, complex(etr, eti), complex(epr, epi)))
-        return by_freq
-
-
-def _validate_ffs_dataset(path: Path, by_freq: Dict[float, List[Row]]) -> None:
-    if not by_freq:
-        raise FFSParseError(f"{path.name}: no far-field frequency blocks were found")
-    for frequency, rows in by_freq.items():
-        if not math.isfinite(float(frequency)) or float(frequency) <= 0:
-            raise FFSParseError(f"{path.name}: frequency values must be finite and positive")
-        if not rows:
-            raise FFSParseError(f"{path.name}: frequency {frequency:g} Hz has no field samples")
-        phis = np.asarray([row[0] for row in rows], dtype=float)
-        thetas = np.asarray([row[1] for row in rows], dtype=float)
-        fields = np.asarray(
-            [component for row in rows for component in (row[2].real, row[2].imag, row[3].real, row[3].imag)]
-        )
-        if not np.isfinite(phis).all() or not np.isfinite(thetas).all() or not np.isfinite(fields).all():
-            raise FFSParseError(f"{path.name}: frequency {frequency:g} Hz contains non-finite samples")
-        nphi = len(np.unique(np.round(phis, 6)))
-        ntheta = len(np.unique(np.round(thetas, 6)))
-        if nphi < 2 or ntheta < 2:
-            raise FFSParseError(f"{path.name}: frequency {frequency:g} Hz needs at least two phi and theta samples")
-        grid_points = set(zip(np.round(phis, 6), np.round(thetas, 6)))
-        if len(grid_points) != len(rows) or nphi * ntheta != len(grid_points):
-            raise FFSParseError(f"{path.name}: frequency {frequency:g} Hz has an incomplete phi/theta grid")
-
-
-def read_ffs_broadband(path: Path, freq_regex: Optional[str] = None) -> Dict[float, List[Row]]:
-    try:
-        by_freq = _read_ffs_broadband_unvalidated(path, freq_regex=freq_regex)
-    except OSError as exc:
-        raise FFSParseError(f"{Path(path).name}: could not read input: {exc}") from exc
-    except Exception as exc:
-        raise FFSParseError(f"{Path(path).name}: could not parse CST far-field data: {exc}") from exc
-    _validate_ffs_dataset(Path(path), by_freq)
-    return by_freq
-
-
 def frequency_mhz_value(frequency_hz: float) -> int | float:
     """Convert Hz to MHz, preserving exact integer-MHz samples as integers."""
     frequency_mhz = frequency_hz / 1e6
@@ -462,7 +319,10 @@ def interpolate_netsim_gain_grid(
 # Core computation for one file (returns table rows + patterns)
 # ---------------------------
 
-def compute_for_file(ffs_path: Path, smooth: int, theta_window: float, port_label: str = ""):
+def compute_for_file(
+    ffs_path: Path, smooth: int, theta_window: float, port_label: str = "", *,
+    cache_dir: Path | None = None, include_adf: bool = True,
+):
     """Return workbook patterns plus LinkCalc and NetSim outputs.
 
     - rows_out: list[list[object]] for the data table.
@@ -474,7 +334,7 @@ def compute_for_file(ffs_path: Path, smooth: int, theta_window: float, port_labe
     - netsim_patterns: frequency-MHz patterns with 361x181 interpolated gain matrices.
     - adf_samples: native azimuth co/cross cuts and header metrics per frequency.
     """
-    by_freq = read_ffs_broadband(ffs_path)
+    by_freq = read_ffs_blocks(ffs_path, cache_dir) if cache_dir is not None else read_ffs_broadband(ffs_path)
     thresh = {3.0: ('theta_3dB_half_deg', 'beamwidth_3dB_2sided_deg'),
               6.0: ('theta_6dB_half_deg', 'beamwidth_6dB_2sided_deg'),
               10.0: ('theta_10dB_half_deg', 'beamwidth_10dB_2sided_deg'),
@@ -494,23 +354,19 @@ def compute_for_file(ffs_path: Path, smooth: int, theta_window: float, port_labe
 
     for freq_Hz in freq_list:
         rows = by_freq[freq_Hz]
-        arr = np.asarray(rows, dtype=object)
-        if arr.size == 0:
+        if not len(rows):
             raise FFSParseError(f"{ffs_path.name}: frequency {freq_Hz:g} Hz has no usable samples")
 
-        phis = np.asarray(arr[:, 0], float)
-        thetas = np.asarray(arr[:, 1], float)
-        Etheta = np.asarray(arr[:, 2], complex)
-        Ephi = np.asarray(arr[:, 3], complex)
+        phis, thetas, Etheta, Ephi = sample_columns(rows)
 
         uphi = np.unique(phis)
         utheta = np.unique(thetas)
         nphi, ntheta = len(uphi), len(utheta)
-        if nphi * ntheta != arr.shape[0]:
+        if nphi * ntheta != len(rows):
             uphi = np.unique(np.round(phis, 6))
             utheta = np.unique(np.round(thetas, 6))
             nphi, ntheta = len(uphi), len(utheta)
-            if nphi * ntheta != arr.shape[0]:
+            if nphi * ntheta != len(rows):
                 raise FFSParseError(f"{ffs_path.name}: frequency {freq_Hz:g} Hz has an incomplete grid")
 
         order = np.lexsort((thetas, phis))
@@ -552,7 +408,7 @@ def compute_for_file(ffs_path: Path, smooth: int, theta_window: float, port_labe
 
         # Gabs_dBi follows the sorted grid. Restore the source row order for
         # LinkCalc so its phi/theta traversal matches the originating block.
-        gain_source_order = np.empty(arr.shape[0], dtype=float)
+        gain_source_order = np.empty(len(rows), dtype=float)
         gain_source_order[order] = Gabs_dBi.reshape(-1)
         linkcalc_rows[freq_Hz] = [
             (float(phi), float(theta), float(gain))
@@ -636,10 +492,11 @@ def compute_for_file(ffs_path: Path, smooth: int, theta_window: float, port_labe
             rows_out.append(row)
 
         freq_labels.append(f"{freq_Hz/1e9:.3f} GHz")
-        try:
-            adf_samples.append(sample_from_rows(ffs_path, freq_Hz, rows, port_label))
-        except ValueError as exc:
-            raise FFSParseError(str(exc)) from exc
+        if include_adf:
+            try:
+                adf_samples.append(sample_from_rows(ffs_path, freq_Hz, rows, port_label))
+            except ValueError as exc:
+                raise FFSParseError(str(exc)) from exc
 
     # Stack patterns (len(theta_grid) x Nfreq)
     patterns_phi0 = np.column_stack(pat0_cols) if pat0_cols else None
@@ -872,6 +729,8 @@ def main() -> int:
     ap.add_argument('--theta-window', type=float, default=8.0,
                     help='Theta window (deg) around global peak to search for local peaks/nulls')
     ap.add_argument('--port-labels-json', default='', help='Optional input-path/stem to H/V port label mapping.')
+    ap.add_argument('--ffs-cache-dir', type=Path, help='Directory for validated far-field data reuse.')
+    ap.add_argument('--skip-adf', action='store_true', help='Publish the workbook and other pattern exports without rebuilding ADF.')
     ap.add_argument('--adf-manufacturer', default='', help='ADF antenna manufacturer (default: UNKNOWN).')
     ap.add_argument('--adf-model', default='', help='ADF model name (default: output stem).')
     ap.add_argument('--adf-fmin', type=float, default=0.0,
@@ -881,11 +740,8 @@ def main() -> int:
     args = ap.parse_args()
 
     try:
-        port_labels = json.loads(args.port_labels_json) if args.port_labels_json else {}
-        if not isinstance(port_labels, dict):
-            raise ValueError('expected a JSON object')
-        port_labels = {str(key).lower(): str(value) for key, value in port_labels.items()}
-    except (ValueError, TypeError) as exc:
+        port_labels = parse_port_labels(args.port_labels_json)
+    except ValueError as exc:
         ap.error(f'Invalid --port-labels-json: {exc}')
 
     input_maps = build_input_output_map(args.ffs)
@@ -901,23 +757,31 @@ def main() -> int:
             continue
         seen_paths.add(resolved)
         try:
-            label = next((port_labels[key.lower()] for key in (str(resolved), str(fpath), fpath.stem)
-                          if key.lower() in port_labels), '')
-            computed_results.append(compute_for_file(fpath, args.smooth, args.theta_window, label))
+            label = adf_port_label(fpath, port_labels)
+            computed_results.append(compute_for_file(
+                fpath, args.smooth, args.theta_window, label,
+                cache_dir=args.ffs_cache_dir, include_adf=not args.skip_adf,
+            ))
         except FFSParseError as exc:
             validation_errors.append(str(exc))
     _fail_invalid_inputs(validation_errors)
-    try:
-        adf_document = build_adf_document(
-            [sample for result in computed_results for sample in result[7]],
-            model=args.adf_model.strip() or args.output.stem,
-            manufacturer=args.adf_manufacturer.strip(),
-            fmin_ghz=args.adf_fmin,
-            fmax_ghz=args.adf_fmax,
-        )
-    except ValueError as exc:
-        _fail_invalid_inputs([str(exc)])
-    adf_relative_path = Path(RADIATION_PATTERN_FILES_DIR) / 'adf' / f'{args.output.stem}.adf'
+    adf_document = None
+    adf_path = adf_relative_path(args.output.stem)
+    if not args.skip_adf:
+        try:
+            adf_document = build_adf_document(
+                [sample for result in computed_results for sample in result[7]],
+                model=args.adf_model.strip() or args.output.stem,
+                manufacturer=args.adf_manufacturer.strip(),
+                fmin_ghz=args.adf_fmin,
+                fmax_ghz=args.adf_fmax,
+            )
+        except ValueError as exc:
+            _fail_invalid_inputs([str(exc)])
+    adf_outputs = [adf_path] if adf_document is not None else []
+    pattern_outputs = [Path(RADIATION_PATTERN_FILES_DIR)]
+    if args.skip_adf:
+        pattern_outputs = [Path(RADIATION_PATTERN_FILES_DIR) / folder for folder in BEAM_EXPORT_FOLDERS]
 
     header = ['freq_Hz', 'freq_GHz', 'phi_cut_deg',
               'theta_3dB_half_deg', 'beamwidth_3dB_2sided_deg',
@@ -953,7 +817,8 @@ def main() -> int:
 
         stage = StageWorkspace(args.output.parent, "beam")
         radiation_dir = stage.path(RADIATION_PATTERN_FILES_DIR)
-        write_adf_file(stage.path(adf_relative_path), adf_document)
+        if adf_document is not None:
+            write_adf_file(stage.path(adf_path), adf_document)
         ant_dir = radiation_dir / "ant_files"
         linkcalc_dir = radiation_dir / "linkCalc"
         netsim_dir = radiation_dir / "netsim"
@@ -1053,23 +918,25 @@ def main() -> int:
         emit_progress("beam", progress_total, progress_total, f"Saving {args.output.name}")
         wb.save(stage.path(args.output.name))
         stage.publish(
-            [args.output.name, RADIATION_PATTERN_FILES_DIR],
+            [args.output.name, *pattern_outputs],
             obsolete=["ant_files", "linkCalc", "netsim"],
-            validate=expected_ant_files + expected_linkcalc_files + expected_netsim_files + [adf_relative_path],
+            validate=expected_ant_files + expected_linkcalc_files + expected_netsim_files + adf_outputs,
         )
         print(f"Wrote XLSX: {args.output} with {len(args.ffs)} file sheets + radiation diagrams + summary.")
         published_radiation_dir = args.output.parent / RADIATION_PATTERN_FILES_DIR
         print(f".ant files written to: {published_radiation_dir / 'ant_files'}")
         print(f"LinkCalc .ffs files written to: {published_radiation_dir / 'linkCalc'}")
         print(f"NetSim antenna files written to: {published_radiation_dir / 'netsim'}")
-        print(f"ADF envelope written to: {args.output.parent / adf_relative_path}")
+        if adf_document is not None:
+            print(f"ADF envelope written to: {args.output.parent / adf_path}")
     else:
         # CSV fallback: data-only, one CSV per input
         base = args.output
         base.parent.mkdir(parents=True, exist_ok=True)
         stage = StageWorkspace(base.parent, "beam")
         radiation_dir = stage.path(RADIATION_PATTERN_FILES_DIR)
-        write_adf_file(stage.path(adf_relative_path), adf_document)
+        if adf_document is not None:
+            write_adf_file(stage.path(adf_path), adf_document)
         ant_dir = radiation_dir / "ant_files"
         linkcalc_dir = radiation_dir / "linkCalc"
         netsim_dir = radiation_dir / "netsim"
@@ -1080,7 +947,7 @@ def main() -> int:
         expected_ant_files: list[Path] = []
         expected_linkcalc_files: list[Path] = []
         expected_netsim_files: list[Path] = []
-        required_outputs: list[str] = [RADIATION_PATTERN_FILES_DIR]
+        required_outputs: list[str | Path] = list(pattern_outputs)
         for fpath, mapping, result in zip(args.ffs, input_maps, computed_results):
             rows, theta_grid, pat0, pat90, labels, linkcalc_rows, netsim_patterns, _adf_samples = result
             out_name = f"{base.stem}-{mapping['ant_stem']}.csv"
@@ -1138,14 +1005,15 @@ def main() -> int:
         stage.publish(
             required_outputs,
             obsolete=obsolete_outputs + ["ant_files", "linkCalc", "netsim"],
-            validate=expected_ant_files + expected_linkcalc_files + expected_netsim_files + [adf_relative_path],
+            validate=expected_ant_files + expected_linkcalc_files + expected_netsim_files + adf_outputs,
         )
         emit_progress("beam", progress_total, progress_total, f"Finalizing {base.name}")
         published_radiation_dir = base.parent / RADIATION_PATTERN_FILES_DIR
         print(f".ant files written to: {published_radiation_dir / 'ant_files'}")
         print(f"LinkCalc .ffs files written to: {published_radiation_dir / 'linkCalc'}")
         print(f"NetSim antenna files written to: {published_radiation_dir / 'netsim'}")
-        print(f"ADF envelope written to: {base.parent / adf_relative_path}")
+        if adf_document is not None:
+            print(f"ADF envelope written to: {base.parent / adf_path}")
 
     return 0
 

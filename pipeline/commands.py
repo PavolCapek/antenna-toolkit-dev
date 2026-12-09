@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pipeline.run_context import RunContext
 from pipeline.settings import PresetSettings
+from pipeline.stages import adf_relative_path
 
 
 def build_beam_command(
@@ -16,6 +17,7 @@ def build_beam_command(
     settings: PresetSettings | None = None,
     port_labels_json: str = "",
     context: RunContext | None = None,
+    include_adf: bool = True,
 ) -> list[str]:
     if context is not None:
         output_path = context.beam_output
@@ -26,11 +28,26 @@ def build_beam_command(
     args = [python_executable, "-u", script_path, str(output_path), *(str(path) for path in ffs_paths)]
     if settings is not None:
         args.extend(["--smooth", str(settings.smooth), "--theta-window", str(settings.theta)])
-        _append_if_text(args, "--adf-manufacturer", settings.adf_manufacturer)
-        _append_if_text(args, "--adf-model", settings.adf_model)
-        _append_if_nonzero(args, "--adf-fmin", settings.compliance_fmin)
-        _append_if_nonzero(args, "--adf-fmax", settings.compliance_fmax)
-    _append_if_text(args, "--port-labels-json", port_labels_json)
+    if not include_adf:
+        args.append("--skip-adf")
+    else:
+        if settings is not None:
+            _append_adf_options(args, settings)
+        _append_if_text(args, "--port-labels-json", port_labels_json)
+    if context is not None and context.ffs_cache_dir is not None:
+        args.extend(["--ffs-cache-dir", str(context.ffs_cache_dir)])
+    return args
+
+
+def build_adf_command(
+    *, python_executable: str, script_path: str, ffs_paths: Sequence[str | Path], context: RunContext,
+) -> list[str]:
+    output = context.project_dir / adf_relative_path(context.beam_output.stem)
+    args = [python_executable, "-u", script_path, str(output), *(str(path) for path in ffs_paths)]
+    _append_adf_options(args, context.settings)
+    _append_if_text(args, "--port-labels-json", context.polar_port_labels_json)
+    if context.ffs_cache_dir is not None:
+        args.extend(["--ffs-cache-dir", str(context.ffs_cache_dir)])
     return args
 
 
@@ -58,7 +75,16 @@ def build_compliance_command(
         _append_if_text(args, "--omit-angle-range", settings.compliance_omit_angle_range)
         _append_if_nonzero(args, "--sector-width", settings.compliance_sector_width)
         _append_if_nonzero(args, "--sector-center", settings.compliance_sector_center)
+    if context is not None and context.ffs_cache_dir is not None:
+        args.extend(["--ffs-cache-dir", str(context.ffs_cache_dir)])
     return args
+
+
+def _append_adf_options(args: list[str], settings: PresetSettings) -> None:
+    _append_if_text(args, "--adf-manufacturer", settings.adf_manufacturer)
+    _append_if_text(args, "--adf-model", settings.adf_model)
+    _append_if_nonzero(args, "--adf-fmin", settings.compliance_fmin)
+    _append_if_nonzero(args, "--adf-fmax", settings.compliance_fmax)
 
 
 def _append_if_text(args: list[str], option: str, value: str) -> None:

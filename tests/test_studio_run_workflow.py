@@ -18,23 +18,24 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
                 return grid.item(row, 1).text(), grid.item(row, 2).text()
         self.fail(f"Build step missing: {label}")
 
-    def test_adf_metadata_and_port_labels_reach_workbook_and_needed_runs(self) -> None:
+    def test_adf_metadata_and_port_labels_reach_manual_and_needed_adf_runs(self) -> None:
         source = Path(self.temp_dir.name) / "port1.ffs"
         source.write_text("ffs", encoding="ascii")
         self.window._add_ffs_files([{"path": str(source), "enabled": True, "port_label": "V"}])
         self.assign_preset(adf_manufacturer="Maker", compliance_fmin=4.9, compliance_fmax=6.1)
         self.window.adf_model.setText("Model")
         self.assertEqual(self.window.current_preset_settings().adf_model, "Model")
-        self.assertEqual(self.window._stage_settings_snapshot("beam")["adf_manufacturer"], "Maker")
+        self.assertEqual(self.window._stage_settings_snapshot("adf")["adf_manufacturer"], "Maker")
         with (
             mock.patch.object(self.window, "_run_preflight_passes", return_value=True),
             mock.patch.object(self.window, "_save_project_if_dirty"),
             mock.patch.object(self.window, "_enqueue_stage") as enqueue,
         ):
-            self.window.run_beam()
-            self.window._enqueue_stage_run_sequence(["beam"])
+            self.window.run_adf()
+            self.window._enqueue_stage_run_sequence(["adf"])
         self.assertEqual(enqueue.call_count, 2)
         for call in enqueue.call_args_list:
+            self.assertEqual(call.args[0], "adf")
             command = call.args[1]
             self.assertEqual(command[command.index("--adf-manufacturer") + 1], "Maker")
             self.assertEqual(command[command.index("--adf-model") + 1], "Model")
@@ -42,19 +43,22 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
             self.assertEqual(command[command.index("--adf-fmax") + 1], "6.1")
             self.assertIn('"V"', command[command.index("--port-labels-json") + 1])
 
-    def test_compliance_frequency_change_marks_adf_workbook_stale(self) -> None:
+    def test_compliance_frequency_change_marks_adf_stale(self) -> None:
         self.window._stage_state("beam")["snapshot"] = self.window._current_stage_snapshot("beam")
+        self.window._stage_state("adf")["snapshot"] = self.window._current_stage_snapshot("adf")
         with mock.patch.object(self.window, "_stage_output_exists", return_value=True):
             self.assertFalse(self.window._stage_is_stale("beam"))
             self.assign_preset(compliance_fmin=5.0)
-            self.assertTrue(self.window._stage_is_stale("beam"))
+            self.assertTrue(self.window._stage_is_stale("adf"))
+            self.assertFalse(self.window._stage_is_stale("beam"))
 
-    def test_invalid_compliance_frequency_range_blocks_workbook_adf(self) -> None:
+    def test_invalid_compliance_frequency_range_blocks_adf_without_blocking_workbook(self) -> None:
         self.assign_preset(compliance_fmin=6.0, compliance_fmax=5.0)
         self.assertIn(
             "Set a valid compliance frequency window or clear one of its bounds.",
-            self.window._run_preflight_messages(["beam"]),
+            self.window._run_preflight_messages(["adf"]),
         )
+        self.assertFalse(any("compliance frequency window" in issue for issue in self.window._run_preflight_messages(["beam"])))
 
     def test_sector_preflight_requires_valid_width_and_declared_center(self) -> None:
         self.assign_preset(compliance_sector_width=10.0)
@@ -368,7 +372,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertEqual(self.window.desk_pages.currentIndex(), DeskPage.PROJECT_SOURCES)
         self.assertTrue(self.window.desk_pages.currentWidget().isAncestorOf(self.window.desk_sources))
 
-    def test_run_readiness_shares_full_and_stage_preflight_blockers(self) -> None:
+    def test_invalid_adf_range_does_not_block_incremental_pdf_generation(self) -> None:
         root = Path(self.temp_dir.name)
         for name in ("sample.ffs", "sample.s1p", "technical.xlsx"):
             (root / name).write_text("sample", encoding="utf-8")
@@ -381,16 +385,15 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
 
         stage_keys = studio_module.FULL_PIPELINE_STAGE_KEYS
         blockers = self.window._run_preflight_messages(stage_keys)
-        self.assertEqual(self.window.desk_run_detail.text(), "\n".join(blockers))
         self.assertIn("compliance frequency window", blockers[0])
         self.assertFalse(self.window.project_run_full_action.isEnabled())
-        self.assertFalse(self.window.project_run_beam_action.isEnabled())
+        self.assertFalse(self.window.project_run_adf_action.isEnabled())
+        self.assertTrue(self.window.project_run_beam_action.isEnabled())
         self.assertFalse(self.window.project_run_compliance_action.isEnabled())
         self.assertTrue(self.window.project_run_vswr_action.isEnabled())
-        self.assertEqual(self.window.desk_run_action.text(), "Fix input")
-        self.window.desk_run_action.click()
-        self.assertEqual(self.window.desk_pages.currentIndex(), studio_module.DeskPage.PRESETS)
-        self.assertEqual(self.window.preset_editor.tabText(self.window.preset_editor.currentIndex()), "Processing")
+        self.assertEqual(self.window.desk_run_action.text(), "Generate PDF")
+        self.assertNotIn("adf", self.window.datasheet_build_plan())
+        self.assertEqual(self.build_step("NSMA ADF envelope")[0], "Setup needed")
         with mock.patch("antenna_toolkit_studio.QMessageBox.warning") as warning:
             self.window.run_full()
         self.assertIn(blockers[0], warning.call_args.args[2])
@@ -409,7 +412,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
 
     def test_stage_cleanup_actions_are_available_for_existing_outputs(self) -> None:
         actions = self.window.project_stage_cleanup_actions
-        self.assertEqual(set(actions), {"beam", "compliance", "extract", "datasheet", "plot", "vswr"})
+        self.assertEqual(set(actions), {"beam", "adf", "compliance", "extract", "datasheet", "plot", "vswr"})
         self.assertFalse(any(action.isEnabled() for action in actions.values()))
         self.assertFalse(self.window.desk_clear_outputs.isEnabled())
         with mock.patch.object(self.window, "_stage_output_any_exists", side_effect=lambda key: key == "beam"):
@@ -458,12 +461,16 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         ):
             self.window.run_full()
 
-        self.assertEqual(queued, ["beam", "compliance", "extract", "plot", "vswr", "datasheet"])
-        self.assertEqual(queued_args["beam"][queued_args["beam"].index("--adf-manufacturer") + 1], "Pipeline Maker")
-        self.assertEqual(queued_args["beam"][queued_args["beam"].index("--adf-model") + 1], "Pipeline Model")
-        self.assertEqual(queued_args["beam"][queued_args["beam"].index("--adf-fmin") + 1], "4.9")
-        self.assertEqual(queued_args["beam"][queued_args["beam"].index("--adf-fmax") + 1], "6.1")
-        self.assertIn("--port-labels-json", queued_args["beam"])
+        self.assertEqual(queued, ["beam", "compliance", "extract", "plot", "vswr", "datasheet", "adf"])
+        self.assertIn("--skip-adf", queued_args["beam"])
+        self.assertEqual(queued_args["adf"][queued_args["adf"].index("--adf-manufacturer") + 1], "Pipeline Maker")
+        self.assertEqual(queued_args["adf"][queued_args["adf"].index("--adf-model") + 1], "Pipeline Model")
+        self.assertEqual(queued_args["adf"][queued_args["adf"].index("--adf-fmin") + 1], "4.9")
+        self.assertEqual(queued_args["adf"][queued_args["adf"].index("--adf-fmax") + 1], "6.1")
+        self.assertIn("--port-labels-json", queued_args["adf"])
+        for key in ("beam", "adf", "compliance", "extract"):
+            args = queued_args[key]
+            self.assertEqual(Path(args[args.index("--ffs-cache-dir") + 1]), self.window._ffs_cache_dir)
         self.assertTrue(any(Path(arg).name == "compliance_report.py" for arg in queued_args["compliance"]))
         self.assertIn("--port-labels-json", queued_args["compliance"])
         self.assertEqual(
@@ -654,6 +661,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         project_dir = self.window.project_results_dir()
         project_file = self.window.current_project().project_file(Path(self.temp_dir.name))
         radiation_dir = project_dir / "radiaiton pattern files"
+        adf_output = radiation_dir / "adf" / f"{beam_output.stem}.adf"
         ant_output = radiation_dir / "ant_files" / f"{beam_output.stem}-5_8GHz.ant"
         linkcalc_output = radiation_dir / "linkCalc" / f"{beam_output.stem}-5.8GHz.ffs"
         netsim_output = radiation_dir / "netsim" / beam_output.stem
@@ -687,6 +695,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
             ant_output,
             linkcalc_output,
             netsim_output,
+            adf_output,
             legacy_ant_output,
             legacy_linkcalc_output,
             legacy_netsim_output,
@@ -706,9 +715,12 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.window.refresh_derived_paths()
         self.app.processEvents()
         self.assertTrue(self.window.project_delete_outputs_action.isEnabled())
-        self.assertTrue(self.window.btn_clear_outputs.isEnabled())
+        self.assertTrue(self.window.desk_clear_outputs.isEnabled())
 
         with mock.patch("antenna_toolkit_studio.QMessageBox.question", return_value=QMessageBox.Yes):
+            self.window.delete_stage_output("beam")
+            self.assertFalse(beam_output.exists())
+            self.assertEqual(adf_output.read_text(encoding="utf-8"), "generated")
             self.window.delete_all_outputs()
         self.app.processEvents()
 
@@ -719,6 +731,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertFalse(ant_output.exists())
         self.assertFalse(linkcalc_output.exists())
         self.assertFalse(netsim_output.exists())
+        self.assertFalse(adf_output.exists())
         self.assertFalse(polar_combined_output.exists())
         self.assertFalse(polar_combined_legend.exists())
         self.assertFalse(polar_az_output.exists())
@@ -738,7 +751,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertTrue(untouched.exists())
         self.assertEqual(self.window._stage_state("beam").get("status"), "waiting")
         self.assertFalse(self.window.project_delete_outputs_action.isEnabled())
-        self.assertFalse(self.window.btn_clear_outputs.isEnabled())
+        self.assertFalse(self.window.desk_clear_outputs.isEnabled())
 
     def test_cancel_run_clears_live_progress(self) -> None:
         with mock.patch.object(self.window.proc, "enqueue"):

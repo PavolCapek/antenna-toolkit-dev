@@ -1,12 +1,17 @@
 """NSMA WG16.99.050 envelopes from the sampled CST far fields."""
 from __future__ import annotations
 
+import argparse
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 
+from far_field import read_ffs_blocks
+from pipeline.atomic import StageWorkspace
+from pipeline.progress import emit_progress
 
 RELATIVE_DB_FLOOR = -300.0
 
@@ -184,3 +189,59 @@ def build_adf_document(
 def write_adf_file(path: Path, document: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(document.encode("ascii"))
+
+
+def parse_port_labels(value: str) -> dict[str, str]:
+    labels = json.loads(value) if value else {}
+    if not isinstance(labels, dict):
+        raise ValueError("expected a JSON object")
+    return {str(key).lower(): str(label) for key, label in labels.items()}
+
+
+def adf_port_label(path: Path, labels: dict[str, str]) -> str:
+    return next((labels[key.lower()] for key in (str(path.resolve()), str(path), path.stem) if key.lower() in labels), "")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Export one NSMA ADF envelope from CST far-field files.")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("ffs", nargs="+", type=Path)
+    parser.add_argument("--port-labels-json", default="")
+    parser.add_argument("--ffs-cache-dir", type=Path)
+    parser.add_argument("--adf-manufacturer", default="")
+    parser.add_argument("--adf-model", default="")
+    parser.add_argument("--adf-fmin", type=float, default=0.0)
+    parser.add_argument("--adf-fmax", type=float, default=0.0)
+    args = parser.parse_args()
+    if args.output.suffix.lower() != ".adf":
+        parser.error("output must use the .adf extension")
+    try:
+        labels = parse_port_labels(args.port_labels_json)
+        samples = []
+        seen = set()
+        total = len(args.ffs) + 1
+        for index, path in enumerate(args.ffs, start=1):
+            resolved = path.resolve()
+            if resolved in seen:
+                raise ValueError(f"{path.name}: the same FFS input was selected more than once")
+            seen.add(resolved)
+            label = adf_port_label(path, labels)
+            emit_progress("adf", index, total, f"Processing {path.name}")
+            samples.extend(sample_from_rows(path, frequency, rows, label)
+                           for frequency, rows in sorted(read_ffs_blocks(path, args.ffs_cache_dir).items()))
+        document = build_adf_document(
+            samples, model=args.adf_model.strip() or args.output.stem, manufacturer=args.adf_manufacturer.strip(),
+            fmin_ghz=args.adf_fmin, fmax_ghz=args.adf_fmax,
+        )
+    except ValueError as exc:
+        raise SystemExit(f"ADF export failed: {exc}") from exc
+    emit_progress("adf", total, total, f"Saving {args.output.name}")
+    with StageWorkspace(args.output.parent, "adf") as stage:
+        write_adf_file(stage.path(args.output.name), document)
+        stage.publish([args.output.name])
+    print(f"ADF envelope written to: {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -25,6 +25,7 @@ BUILD_LABELS = {
     "plot": "Radiation plots",
     "vswr": "VSWR plot",
     "datasheet": "Datasheet PDF",
+    "adf": "NSMA ADF envelope",
 }
 
 
@@ -522,6 +523,7 @@ class GenerationDeskMixin:
         self.project_run_plot_action = self.project_run_menu.addAction("Plots only", self.run_plot)
         self.project_run_vswr_action = self.project_run_menu.addAction("VSWR only", self.run_vswr)
         self.project_run_datasheet_action = self.project_run_menu.addAction("Datasheet only", self.run_datasheet)
+        self.project_run_adf_action = self.project_run_menu.addAction("ADF envelope only", self.run_adf)
         header.addWidget(self.desk_run_actions)
         layout.addLayout(header)
         banner, banner_layout = panel()
@@ -549,7 +551,7 @@ class GenerationDeskMixin:
         self.desk_build_grid.setAccessibleName("Datasheet build steps")
         self.desk_build_grid.setSelectionMode(QAbstractItemView.NoSelection)
         self.desk_build_grid.setRowCount(len(DATASHEET_STAGES))
-        self.desk_build_grid.setMinimumHeight(232)
+        self.desk_build_grid.setMinimumHeight(42 + 38 * len(DATASHEET_STAGES))
         steps_layout.addWidget(self.desk_build_grid)
         self.desk_readiness, readiness_layout = panel(
             "Readiness", help_text="Check that the inputs and PDF template are available, and see which preset the project uses.",
@@ -584,7 +586,10 @@ class GenerationDeskMixin:
         error = self._desk_start_error if pdf_job else ""
         self._desk_issue_code = issues[0].code if issues else ""
         if active:
-            title = "Generating PDF" if pdf_job else "Run in progress"
+            if list(run_steps) == ["adf"]:
+                title = "Building ADF envelope"
+            else:
+                title = "Generating PDF" if pdf_job else "Run in progress"
             message = self.run_info.text() if self._preparing_desk_run else self._running_summary_text()
             action, tone = "", "running"
         elif issues:
@@ -598,6 +603,9 @@ class GenerationDeskMixin:
         elif not plan:
             title, message = "Datasheet ready", "The PDF matches the current project inputs and settings."
             action, tone = "Review PDF", "ready"
+        elif list(plan) == ["adf"]:
+            title, message = "ADF envelope needs an update", plan["adf"]
+            action, tone = "Build ADF envelope", "running"
         else:
             title, message = "Ready to generate", f"{len(plan)} of {len(DATASHEET_STAGES)} steps will run."
             action, tone = "Generate PDF", "running"
@@ -615,7 +623,8 @@ class GenerationDeskMixin:
         if "compliance" in manual_steps:
             steps.insert(1, "compliance")
         self.desk_build_grid.setRowCount(len(steps))
-        self.desk_build_grid.setMinimumHeight(232 + 38 * (len(steps) - len(DATASHEET_STAGES)))
+        self.desk_build_grid.setMinimumHeight(42 + 38 * len(steps))
+        adf_range_valid = self._adf_frequency_window_valid(self.current_preset_settings())
         for row, key in enumerate(steps):
             state = self._stage_state(key) if has_project else {}
             status = state.get("status")
@@ -637,6 +646,8 @@ class GenerationDeskMixin:
                 cells = "Waiting", "The previous build stopped"
             elif key in plan:
                 cells = ("Generate" if key == "datasheet" else "Rebuild"), plan[key]
+            elif key == "adf" and not adf_range_valid:
+                cells = "Setup needed", "Fix the compliance frequency range in Presets"
             elif has_project:
                 reused = pdf_job and (active or not plan)
                 cells = ("Reused" if reused else "Reuse"), "Output is up to date"
@@ -738,19 +749,18 @@ class GenerationDeskMixin:
         rendered: list[tuple[str, Path, str]] = []
         if project:
             for key, title in (
-                ("beam", "Far-field workbook"), ("extract", "Extract workbook"),
+                ("beam", "Far-field workbook"), ("adf", "NSMA ADF envelope"), ("extract", "Extract workbook"),
                 ("plot", "Plot"), ("vswr", "VSWR plot"), ("compliance", "Standards compliance"),
             ):
                 paths = self._stage_output_files(key)
                 if key == "beam":
-                    paths = paths[:2]
+                    paths = paths[:1]
                 elif key == "plot":
                     paths = [asset for asset in paths if asset.suffix.lower() == ".svg" and asset.parent == self.project_results_dir()]
                 stale = self._stage_is_stale(key)
                 for asset in paths:
                     if self._cached_path_exists(asset):
-                        label = "NSMA ADF envelope" if asset.suffix.lower() == ".adf" else title
-                        rendered.append((label, asset, "Out of date" if stale else "Ready"))
+                        rendered.append((title, asset, "Out of date" if stale else "Ready"))
                 if key in {"beam", "plot"}:
                     for folder in self._stage_generated_directories(key):
                         if folder.is_dir():
@@ -820,4 +830,5 @@ class GenerationDeskMixin:
         )
         self._refresh_desk_sources(issues)
         self._refresh_desk_generate(plan, issues, active)
-        self._refresh_desk_outputs(bool(plan or issues))
+        pdf_stale = any(key != "adf" for key in plan) or (bool(issues) and list(plan) != ["adf"])
+        self._refresh_desk_outputs(pdf_stale)

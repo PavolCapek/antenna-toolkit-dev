@@ -18,3 +18,4 @@ class RunContext:
     compliance_output: Path | None = None
     polar_port_labels_json: str = ""
     touchstone_path: str = ""
+    ffs_cache_dir: Path | None = None

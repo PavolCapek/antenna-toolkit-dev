@@ -14,6 +14,7 @@ STAGE_DEFINITIONS = [
     ("plot", "Plots"),
     ("vswr", "VSWR"),
     ("datasheet", "Datasheet"),
+    ("adf", "ADF envelope"),
 ]
 STAGE_LABELS = dict(STAGE_DEFINITIONS)
 FULL_PIPELINE_STAGE_KEYS = list(STAGE_LABELS)

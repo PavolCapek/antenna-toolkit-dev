@@ -125,6 +125,7 @@ python antenna_toolkit_studio.py
 - With Technical data omitted, the PDF uses the project name and measured values. Missing product fields show placeholders.
 - **Generate** shows **Readiness**, lists required steps, and explains which outputs can be reused. Select **Generate PDF** to build the datasheet, or select **Validate project** to check inputs and settings.
 - Generate and recovery runs keep chart families whose settings and files are unchanged. For example, changing the gain axis rebuilds the gain chart and its legend. Use **Plots only** to rebuild every chart.
+- Studio shares validated far-field data across Beam, Compliance, ADF, and raw Extract runs. After an ADF-only edit, use **Build ADF envelope** in Generate or **ADF envelope only** under **Run actions**.
 - Use **Show Console** to inspect a failure and **Retry failed step** to resume the build. The last successful PDF remains available in **Output files** during regeneration.
 - **Run actions** in **Generate** contains the full pipeline, standalone stages including Compliance, and recovery runs for failed or out-of-date outputs.
 

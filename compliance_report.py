@@ -340,6 +340,7 @@ def main() -> int:
     parser.add_argument("output", type=Path, help="Output compliance workbook (.xlsx)")
     parser.add_argument("ffs", nargs="+", type=Path, help="CST broadband .ffs input files")
     parser.add_argument("--port-labels-json", default="", help="Optional filename-to-port-label JSON object")
+    parser.add_argument("--ffs-cache-dir", type=Path, help="Directory for validated far-field data reuse.")
     parser.add_argument("--fmin", type=float, default=0.0, help="Minimum frequency in GHz")
     parser.add_argument("--fmax", type=float, default=0.0, help="Maximum frequency in GHz")
     parser.add_argument(
@@ -386,6 +387,7 @@ def main() -> int:
         sector_width_deg=args.sector_width,
         sector_center_ghz=args.sector_center,
         pattern_observer=evidence_collector.observe,
+        cache_dir=args.ffs_cache_dir,
     )
     evidence_cases = evidence_collector.ordered_cases(sorted(results["rollup"], key=_rollup_sort_key))
     generated_at_utc = datetime.now(timezone.utc).replace(microsecond=0).isoformat()

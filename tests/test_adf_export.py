@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,8 @@ import numpy as np
 import pytest
 
 import beamwidth_xlsx
+import adf_export
+import far_field
 from adf_export import ADFSample, build_adf_document, sample_from_rows
 
 
@@ -170,6 +173,89 @@ def _write_ffs(path: Path, polarization: str, frequencies=(5.0, 6.0)):
         for phi, theta, etheta, ephi in _rows(polarization):
             lines.append(f"{phi} {theta} {etheta.real} {etheta.imag} {ephi.real} {ephi.imag}")
     path.write_text("\n".join(lines), encoding="ascii")
+
+
+def test_far_field_cache_preserves_rows_and_repairs_stale_or_damaged_entries(tmp_path):
+    source = tmp_path / "sample_H.ffs"
+    cache_dir = tmp_path / "cache"
+    _write_ffs(source, "H")
+    expected = far_field.read_ffs_broadband(source)
+    first = far_field.read_ffs_blocks(source, cache_dir)
+    assert {frequency: samples.tolist() for frequency, samples in first.items()} == expected
+    entry, = cache_dir.glob("*.npz")
+
+    with mock.patch.object(far_field, "_parse_ffs_rows", side_effect=AssertionError("expected a cache hit")):
+        warm = far_field.read_ffs_blocks(source, cache_dir)
+    for frequency, samples in warm.items():
+        np.testing.assert_array_equal(samples, first[frequency])
+
+    entry.write_bytes(b"corrupt cache")
+    repaired = far_field.read_ffs_blocks(source, cache_dir)
+    np.testing.assert_array_equal(repaired[5e9], first[5e9])
+    with mock.patch.object(far_field, "CACHE_VERSION", far_field.CACHE_VERSION + 1):
+        with mock.patch.object(far_field, "_parse_ffs_rows", wraps=far_field._parse_ffs_rows) as parse:
+            far_field.read_ffs_blocks(source, cache_dir)
+            parse.assert_called_once()
+
+    before = source.stat()
+    source.write_bytes(source.read_bytes().replace(b"Frequency 5.0", b"Frequency 5.5"))
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert source.stat().st_size == before.st_size
+    assert set(far_field.read_ffs_blocks(source, cache_dir)) == {5.5e9, 6e9}
+    source.write_text("invalid CST source", encoding="ascii")
+    with pytest.raises(far_field.FFSParseError, match="no far-field frequency blocks"):
+        far_field.read_ffs_blocks(source, cache_dir)
+
+
+def test_far_field_cache_prunes_its_own_entries(tmp_path, monkeypatch):
+    cache_dir = tmp_path / "cache"
+    first, second = tmp_path / "first.ffs", tmp_path / "second.ffs"
+    _write_ffs(first, "H")
+    _write_ffs(second, "H")
+    far_field.read_ffs_blocks(first, cache_dir)
+    entry, = cache_dir.glob("*.npz")
+    archived = cache_dir / "antenna-ffs-reference.npz"
+    archived.write_bytes(b"keep")
+    monkeypatch.setattr(far_field, "CACHE_LIMIT_BYTES", entry.stat().st_size + 1)
+    far_field.read_ffs_blocks(second, cache_dir)
+    assert archived.read_bytes() == b"keep"
+    assert not entry.exists()
+    assert len(list(cache_dir.glob("*.npz"))) == 2
+
+
+def test_standalone_adf_matches_combined_export_and_preserves_beam_outputs(tmp_path, monkeypatch):
+    source = tmp_path / "port1_H.ffs"
+    _write_ffs(source, "H")
+    workbook = tmp_path / "Example.xlsx"
+    cache = tmp_path / "cache"
+    options = ["--ffs-cache-dir", str(cache), "--adf-manufacturer", "Maker", "--adf-fmin", "5.9"]
+    monkeypatch.setattr(sys, "argv", ["beamwidth_xlsx.py", str(workbook), str(source), *options])
+    assert beamwidth_xlsx.main() == 0
+    output = tmp_path / beamwidth_xlsx.RADIATION_PATTERN_FILES_DIR / "adf" / "Example.adf"
+    original = output.read_bytes()
+    baseline = {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")
+                if path.is_file() and cache not in path.parents and path not in {output, source}}
+
+    monkeypatch.setattr(sys, "argv", ["adf_export.py", str(output), str(source), *options])
+    with mock.patch.object(far_field, "_parse_ffs_rows", side_effect=AssertionError("expected a cache hit")):
+        assert adf_export.main() == 0
+    assert output.read_bytes() == original
+
+    monkeypatch.setattr(sys, "argv", ["adf_export.py", str(output), str(source), *options, "--adf-model", "Changed"])
+    assert adf_export.main() == 0
+    changed = output.read_bytes()
+    assert changed.replace(b"MODNUM:,\tChanged", b"MODNUM:,\tExample") == original
+    assert {path: path.stat().st_mtime_ns for path in baseline} == baseline
+
+    modified = output.stat().st_mtime_ns
+    monkeypatch.setattr(sys, "argv", ["adf_export.py", str(output), str(source), *options, "--adf-fmin", "9"])
+    with pytest.raises(SystemExit, match="no far-field samples within"):
+        adf_export.main()
+    assert output.stat().st_mtime_ns == modified
+
+    monkeypatch.setattr(sys, "argv", ["beamwidth_xlsx.py", str(workbook), str(source), "--skip-adf", *options])
+    assert beamwidth_xlsx.main() == 0
+    assert output.read_bytes() == changed and output.stat().st_mtime_ns == modified
 
 
 @pytest.mark.parametrize("suffix", [".xlsx", ".csv"])

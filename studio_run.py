@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from pipeline.commands import (
     append_shared_frequency_window,
+    build_adf_command,
     build_beam_command,
     build_compliance_command,
     build_datasheet_command,
@@ -26,6 +27,7 @@ from studio_runtime import (
     extract_google_sheet_id,
 )
 from studio_support import (
+    SCRIPT_ADF,
     SCRIPT_BEAM,
     SCRIPT_COMPLIANCE,
     SCRIPT_DATASHEET,
@@ -39,7 +41,7 @@ from studio_support import (
 )
 
 
-DATASHEET_STAGES = ("beam", "extract", "plot", "vswr", "datasheet")
+DATASHEET_STAGES = ("beam", "extract", "plot", "vswr", "datasheet", "adf")
 DATASHEET_DEPENDENCIES = {
     "extract": ("beam",),
     "plot": ("beam",),
@@ -93,6 +95,8 @@ class StudioRunMixin:
             return {}
         plan: dict[str, str] = {}
         for key in DATASHEET_STAGES:
+            if key == "adf" and plan and not self._adf_frequency_window_valid(self.current_preset_settings()):
+                continue
             state = self._stage_state(key)
             status = state.get("status")
             upstream = [stage for stage in DATASHEET_DEPENDENCIES.get(key, ()) if stage in plan]
@@ -101,8 +105,7 @@ class StudioRunMixin:
             elif not self._stage_output_exists(key):
                 reason = "Required output is missing"
             elif self._stage_is_stale(key):
-                previous = state.get("snapshot")
-                before = previous if isinstance(previous, dict) else {}
+                before = self._stage_saved_snapshot(key)
                 after = self._current_stage_snapshot(key)
                 reason = next(
                     (message for field, message in SNAPSHOT_CHANGE_REASONS if before.get(field) != after.get(field)),
@@ -137,8 +140,8 @@ class StudioRunMixin:
         self._desk_start_error = ""
         self._preparing_desk_run = True
         self._desk_cancel_preparation = False
-        google_source = self.selected_technical_data() if self.technical_data_is_google_sheet() else ""
-        preparation = "Downloading Technical data from Google Sheets…" if google_source else "Preparing datasheet inputs…"
+        google_source = self.selected_technical_data() if "datasheet" in plan and self.technical_data_is_google_sheet() else ""
+        preparation = "Downloading Technical data from Google Sheets…" if google_source else "Preparing generation inputs…"
         self.run_info.setText(preparation)
         self.refresh_derived_paths()
         self._show_run_start_feedback(preparation)
@@ -238,6 +241,7 @@ class StudioRunMixin:
             compliance_output=self.deduced_compliance_output(),
             polar_port_labels_json=self.polar_port_labels_json(),
             touchstone_path=str(touchstone_path if touchstone_path is not None else (self.selected_s2p() or "")),
+            ffs_cache_dir=self._ffs_cache_dir,
         )
 
     def set_busy(self, on: bool):
@@ -357,11 +361,7 @@ class StudioRunMixin:
             template_exists=self._cached_path_exists(template_path),
             template_display=display_workspace_path(template_path),
             frequency_window_valid=settings.shared_frequency_window_valid,
-            compliance_frequency_window_valid=(
-                settings.compliance_fmin <= 0
-                or settings.compliance_fmax <= 0
-                or settings.compliance_fmax > settings.compliance_fmin
-            ),
+            compliance_frequency_window_valid=self._adf_frequency_window_valid(settings),
             beam_output_exists=self._cached_path_exists(self.deduced_beam_output()),
             beam_stage_stale="plot" in stage_keys and "beam" not in stage_keys and self._stage_is_stale("beam"),
             extract_output_exists=self._cached_path_exists(self.deduced_extract_output()),
@@ -380,6 +380,10 @@ class StudioRunMixin:
                 issues.append(PreflightIssue("invalid_technical_data_sheet", "Select an available Technical data sheet."))
         self._cache_set(cache_key, issues)
         return issues
+
+    @staticmethod
+    def _adf_frequency_window_valid(settings) -> bool:
+        return settings.compliance_fmin <= 0 or settings.compliance_fmax <= 0 or settings.compliance_fmax > settings.compliance_fmin
 
     def _run_preflight_messages(self, stage_keys: list[str]) -> list[str]:
         return [issue.message for issue in self._run_preflight_issues(stage_keys)]
@@ -400,6 +404,7 @@ class StudioRunMixin:
         names = {Path(str(arg)).name.lower() for arg in args}
         mapping = {
             Path(SCRIPT_BEAM).name.lower(): "beam",
+            Path(SCRIPT_ADF).name.lower(): "adf",
             Path(SCRIPT_COMPLIANCE).name.lower(): "compliance",
             Path(SCRIPT_EXTRACT).name.lower(): "extract",
             Path(SCRIPT_DATASHEET).name.lower(): "datasheet",
@@ -496,6 +501,11 @@ class StudioRunMixin:
             if stage_key == "beam":
                 args = build_beam_command(
                     python_executable=which_python(), script_path=SCRIPT_BEAM,
+                    ffs_paths=self.selected_ffs(), context=context, include_adf=False,
+                )
+            elif stage_key == "adf":
+                args = build_adf_command(
+                    python_executable=which_python(), script_path=SCRIPT_ADF,
                     ffs_paths=self.selected_ffs(), context=context,
                 )
             elif stage_key == "compliance":
@@ -678,6 +688,10 @@ class StudioRunMixin:
         if int(exit_code) == 0:
             stage_state["status"] = "success"
             stage_state["last_success_at"] = finished_at
+            if stage_key == "beam":
+                legacy_adf = self._stage_saved_snapshot("adf")
+                if legacy_adf:
+                    self._stage_state("adf").setdefault("snapshot", legacy_adf)
             stage_state["snapshot"] = self._current_stage_snapshot(stage_key)
             self.project_run_state["last_success_at"] = finished_at
             self._append_history("succeeded", stage_key)
@@ -750,10 +764,14 @@ class StudioRunMixin:
             return
         args = build_beam_command(
             python_executable=which_python(), script_path=SCRIPT_BEAM,
-            ffs_paths=self.selected_ffs(), context=self._build_run_context(),
+            ffs_paths=self.selected_ffs(), context=self._build_run_context(), include_adf=False,
         )
         self._save_project_if_dirty()
         self._enqueue_stage("beam", args)
+
+    def run_adf(self):
+        if self._run_preflight_passes(["adf"], "ADF Preflight"):
+            self._enqueue_stage_run_sequence(["adf"])
 
     def run_compliance(self):
         if not self._run_preflight_passes(["compliance"], "Compliance Preflight"):
@@ -787,7 +805,7 @@ class StudioRunMixin:
             "--theta-window", str(settings.theta)
         ]
         if ffs:
-            args += ["--beam-workbook", str(self.deduced_beam_output())]
+            args += ["--beam-workbook", str(self.deduced_beam_output()), "--ffs-cache-dir", str(self._ffs_cache_dir)]
         if s2p:
             args += ["--touchstone", s2p]
         if ffs:
@@ -877,7 +895,7 @@ class StudioRunMixin:
 
         args_beam = build_beam_command(
             python_executable=which_python(), script_path=SCRIPT_BEAM,
-            ffs_paths=ffs, context=context,
+            ffs_paths=ffs, context=context, include_adf=False,
         )
         stage_commands: list[tuple[str, list[str]]] = [("beam", args_beam)]
 
@@ -925,5 +943,8 @@ class StudioRunMixin:
                 context=context,
             )
             stage_commands.append(("datasheet", datasheet_args))
+        stage_commands.append(("adf", build_adf_command(
+            python_executable=which_python(), script_path=SCRIPT_ADF, ffs_paths=ffs, context=context,
+        )))
         self._save_project_if_dirty()
         self._enqueue_stage_batch(stage_commands)

@@ -27,6 +27,7 @@ from studio_support import (
     THIS_DIR,
     suggest_preset_name, normalize_preset_payload, PresetFileStore, preset_storage_dir, legacy_preset_storage_dirs,
     DEFAULT_GRID_COLOR, DEFAULT_LINE_COLORS, DEFAULT_COLOR_OPTIONS, DEFAULT_BEAMWIDTH_DB_COLORS, Persist, Proc, resolve_state_file, app_state_dir, is_url,
+    far_field_cache_dir,
     open_in_file_manager, resolve_workspace_path,
     display_workspace_path, deduce_project_name, normalized_project_stem,
 )
@@ -43,6 +44,7 @@ from pipeline.settings import (
     default_preset_settings,
 )
 from pipeline.stages import (
+    RADIATION_PATTERN_FILES_DIR,
     plot_manifest_matches_outputs,
     stage_generated_directories,
     stage_is_applicable,
@@ -1750,6 +1752,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.setWindowTitle(APP_TITLE)
         self.resize(1460, 920)
         self.store = Persist(STATE_FILE)
+        self._ffs_cache_dir = far_field_cache_dir()
         self.project_store = ProjectStore(THIS_DIR)
         self.proc = Proc(self)
         self._closing_app = False
@@ -3059,7 +3062,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         tool_versions = self._stage_tool_versions(stage_key)
         if tool_versions:
             snapshot["tool_versions"] = tool_versions
-        if stage_key in {"beam", "compliance", "extract", "plot", "datasheet"}:
+        if stage_key in {"beam", "adf", "compliance", "extract", "plot", "datasheet"}:
             snapshot["ffs_items"] = [
                 {
                     "path": serialize_workspace_path(THIS_DIR, str(item["path"])),
@@ -3137,6 +3140,11 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
                     continue
                 seen.add(path)
                 shutil.rmtree(path, ignore_errors=False)
+        if "beam" in stage_keys and "adf" in stage_keys:
+            radiation = self.project_results_dir() / RADIATION_PATTERN_FILES_DIR
+            for path in (radiation / "adf", radiation):
+                if path.is_dir() and not any(path.iterdir()):
+                    path.rmdir()
 
     def _stage_output_any_exists(self, stage_key: str) -> bool:
         cache_key = f"stage_any:{stage_key}"
@@ -3229,10 +3237,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             return bool(cached)
         if not self._stage_output_exists(stage_key):
             lost_plot_output = stage_key == "plot" and self._stage_state(stage_key).get("status") == "success"
-            return bool(self._cache_set(cache_key, lost_plot_output))
-        stage_state = self._stage_state(stage_key)
-        snapshot = stage_state.get("snapshot")
-        if not isinstance(snapshot, dict) or not snapshot:
+            lost_adf_output = stage_key == "adf" and bool(self._stage_saved_snapshot("adf"))
+            return bool(self._cache_set(cache_key, lost_plot_output or lost_adf_output))
+        snapshot = self._stage_saved_snapshot(stage_key)
+        if not snapshot:
             return bool(self._cache_set(cache_key, True))
         current = self._current_stage_snapshot(stage_key)
         if stage_key == "datasheet" and "vswr_outputs" not in snapshot:
@@ -3243,12 +3251,36 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         stale = snapshot != current and self._snapshot_with_current_input_paths(snapshot) != current
         return bool(self._cache_set(cache_key, stale))
 
+    def _stage_saved_snapshot(self, stage_key: str) -> dict[str, object]:
+        snapshot = self._stage_state(stage_key).get("snapshot")
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        if stage_key not in {"beam", "adf"} or (stage_key == "adf" and snapshot):
+            return snapshot
+        beam = self._stage_state("beam").get("snapshot")
+        if not isinstance(beam, dict):
+            return snapshot
+        versions = beam.get("tool_versions")
+        settings = beam.get("settings")
+        if not isinstance(versions, dict) or "adf_export" not in versions or not isinstance(settings, dict):
+            return snapshot
+        if stage_key == "adf":
+            return {
+                "schema_version": beam.get("schema_version"),
+                "settings": stage_settings_snapshot("adf", settings),
+                "tool_versions": {"adf_export": versions["adf_export"]},
+                "ffs_items": beam.get("ffs_items"),
+            }
+        return {
+            **beam,
+            "settings": stage_settings_snapshot("beam", settings),
+            "tool_versions": {key: value for key, value in versions.items() if key != "adf_export"},
+        }
+
     def _stage_stale_detail(self, stage_key: str) -> str:
         if not self._stage_output_exists(stage_key):
             return ""
-        stage_state = self._stage_state(stage_key)
-        snapshot = stage_state.get("snapshot")
-        if not isinstance(snapshot, dict):
+        snapshot = self._stage_saved_snapshot(stage_key)
+        if not snapshot:
             return ""
         current_versions = self._stage_tool_versions(stage_key)
         if not current_versions:
@@ -3587,6 +3619,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.project_validate_action.setEnabled(has_project and not is_running)
         for stage_key, action in (
             ("beam", self.project_run_beam_action),
+            ("adf", self.project_run_adf_action),
             ("compliance", self.project_run_compliance_action),
             ("extract", self.project_run_extract_action),
             ("datasheet", self.project_run_datasheet_action),

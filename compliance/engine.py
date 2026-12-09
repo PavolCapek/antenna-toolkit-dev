@@ -9,11 +9,10 @@ from typing import Callable, Iterable
 import numpy as np
 
 from beamwidth_xlsx import (
-    FFSParseError,
     circular_cell_sizes,
     linear_cell_sizes,
-    read_ffs_broadband,
 )
+from far_field import FFSParseError, read_ffs_blocks, read_ffs_broadband, sample_columns
 from compliance.standards import (
     FCC_ANGLE_BINS,
     FCCProfile,
@@ -74,11 +73,8 @@ def _included_angle_mask(angles_deg: np.ndarray, omitted_angle_range: OmittedAng
 
 
 def _grid_from_rows(rows) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    arr = np.asarray(rows, dtype=object)
-    phis = np.mod(np.asarray(arr[:, 0], dtype=float), 360.0)
-    thetas = np.asarray(arr[:, 1], dtype=float)
-    etheta = np.asarray(arr[:, 2], dtype=complex)
-    ephi = np.asarray(arr[:, 3], dtype=complex)
+    phis, thetas, etheta, ephi = sample_columns(rows)
+    phis = np.mod(phis, 360.0)
 
     order = np.lexsort((thetas, phis))
     phis = phis[order]
@@ -788,6 +784,7 @@ def analyze_files(
     sector_width_deg: float = 0.0,
     sector_center_ghz: float = 0.0,
     pattern_observer: Callable[..., None] | None = None,
+    cache_dir: Path | None = None,
 ) -> dict[str, list[dict[str, object]]]:
     if sector_width_deg > 0.0 and sector_center_ghz <= 0.0 and not (fmin_ghz > 0.0 and fmax_ghz > 0.0):
         raise ValueError(
@@ -801,7 +798,8 @@ def analyze_files(
     for path_value in paths:
         path = Path(path_value)
         label = labels.get(path.name.lower(), labels.get(str(path).lower(), ""))
-        for frequency_hz, rows in sorted(read_ffs_broadband(path).items()):
+        blocks = read_ffs_blocks(path, cache_dir) if cache_dir is not None else read_ffs_broadband(path)
+        for frequency_hz, rows in sorted(blocks.items()):
             frequency_ghz = frequency_hz / 1e9
             if fmin_ghz > 0 and frequency_ghz < fmin_ghz:
                 continue

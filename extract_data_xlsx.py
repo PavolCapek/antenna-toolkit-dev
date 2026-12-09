@@ -16,8 +16,8 @@ from beamwidth_xlsx import (
     first_crossing_theta,
     linear_cell_sizes,
     nearest_phi_index_circular,
-    read_ffs_broadband,
 )
+from far_field import read_ffs_blocks, read_ffs_broadband, sample_columns
 from pipeline.atomic import StageWorkspace
 from pipeline.progress import emit_progress
 from plot_vswr import calc_vswr, pair_to_complex, read_touchstone
@@ -102,8 +102,10 @@ def compute_cut_beamwidth(thetas_deg: np.ndarray, gains_rel_db: np.ndarray, thre
     return float(theta_half * 2.0)
 
 
-def compute_ffs_rows(ffs_path: Path, smooth: int, theta_window: float) -> list[dict[str, object]]:
-    by_freq = read_ffs_broadband(ffs_path)
+def compute_ffs_rows(
+    ffs_path: Path, smooth: int, theta_window: float, *, cache_dir: Path | None = None,
+) -> list[dict[str, object]]:
+    by_freq = read_ffs_blocks(ffs_path, cache_dir) if cache_dir is not None else read_ffs_broadband(ffs_path)
     if not by_freq:
         return []
 
@@ -112,19 +114,15 @@ def compute_ffs_rows(ffs_path: Path, smooth: int, theta_window: float) -> list[d
 
     for freq_hz in sorted(by_freq.keys()):
         raw_rows = by_freq[freq_hz]
-        if not raw_rows:
+        if not len(raw_rows):
             continue
 
-        arr = np.asarray(raw_rows, dtype=object)
-        phis = np.asarray(arr[:, 0], dtype=float)
-        thetas = np.asarray(arr[:, 1], dtype=float)
-        etheta = np.asarray(arr[:, 2], dtype=complex)
-        ephi = np.asarray(arr[:, 3], dtype=complex)
+        phis, thetas, etheta, ephi = sample_columns(raw_rows)
 
         uphi = np.unique(np.round(phis, 6))
         utheta = np.unique(np.round(thetas, 6))
         nphi, ntheta = len(uphi), len(utheta)
-        if nphi * ntheta != arr.shape[0]:
+        if nphi * ntheta != len(raw_rows):
             raise FFSParseError(f"{ffs_path.name}: frequency {freq_hz:g} Hz has an incomplete phi/theta grid")
 
         order = np.lexsort((thetas, phis))
@@ -576,6 +574,7 @@ def main() -> int:
     parser.add_argument("output", type=Path, help="Output workbook path (.xlsx).")
     parser.add_argument("ffs", nargs="*", type=Path, help="Optional CST Farfield Source files (.ffs).")
     parser.add_argument("--beam-workbook", type=Path, default=None, help="Optional beam workbook to reuse instead of reparsing .ffs files.")
+    parser.add_argument("--ffs-cache-dir", type=Path, help="Directory for validated far-field data reuse.")
     parser.add_argument("--touchstone", type=Path, default=None, help="Optional Touchstone file (.s1p/.s2p).")
     parser.add_argument("--smooth", type=int, default=5, help="Smoothing window used for beam efficiency extraction.")
     parser.add_argument("--theta-window", type=float, default=8.0, help="Theta window in degrees used for main-lobe detection.")
@@ -629,7 +628,10 @@ def main() -> int:
             continue
         seen_ffs.add(resolved_ffs)
         try:
-            all_rows = compute_ffs_rows_from_beam_workbook(args.beam_workbook, ffs_path) if use_beam_workbook else compute_ffs_rows(ffs_path, args.smooth, args.theta_window)
+            if use_beam_workbook:
+                all_rows = compute_ffs_rows_from_beam_workbook(args.beam_workbook, ffs_path)
+            else:
+                all_rows = compute_ffs_rows(ffs_path, args.smooth, args.theta_window, cache_dir=args.ffs_cache_dir)
         except FFSParseError as exc:
             errors.append(str(exc))
             continue

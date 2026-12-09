@@ -7,9 +7,11 @@ from datasheet.artifacts import artifact_manifest_path, load_artifact_manifest
 from pipeline.versions import stage_versions
 
 RADIATION_PATTERN_FILES_DIR = "radiaiton pattern files"
+BEAM_EXPORT_FOLDERS = ("ant_files", "linkCalc", "netsim")
 
 STAGE_SETTING_KEYS: dict[str, tuple[str, ...]] = {
-    "beam": ("smooth", "theta", "adf_manufacturer", "adf_model", "compliance_fmin", "compliance_fmax"),
+    "beam": ("smooth", "theta"),
+    "adf": ("adf_manufacturer", "adf_model", "compliance_fmin", "compliance_fmax"),
     "compliance": (
         "compliance_fmin",
         "compliance_fmax",
@@ -127,6 +129,10 @@ def stage_tool_versions(
     return versions
 
 
+def adf_relative_path(bookstem: str) -> Path:
+    return Path(RADIATION_PATTERN_FILES_DIR) / "adf" / f"{bookstem}.adf"
+
+
 def stage_output_files(
     stage_key: str,
     *,
@@ -139,12 +145,14 @@ def stage_output_files(
 ) -> list[Path]:
     if stage_key == "beam":
         radiation_dir = project_dir / RADIATION_PATTERN_FILES_DIR
-        files = [beam_output, radiation_dir / "adf" / f"{beam_output.stem}.adf"]
-        for folder_name in ("ant_files", "linkCalc", "netsim"):
+        files = [beam_output]
+        for folder_name in BEAM_EXPORT_FOLDERS:
             folder = radiation_dir / folder_name
             if folder.exists():
                 files.extend(path for path in folder.rglob("*") if path.is_file())
         return files
+    if stage_key == "adf":
+        return [project_dir / adf_relative_path(beam_output.stem)]
     if stage_key == "extract":
         return [extract_output]
     if stage_key == "compliance":
@@ -181,7 +189,7 @@ def stage_output_files(
 def stage_generated_directories(stage_key: str, *, project_dir: Path) -> list[Path]:
     if stage_key == "beam":
         return [
-            project_dir / RADIATION_PATTERN_FILES_DIR,
+            *(project_dir / RADIATION_PATTERN_FILES_DIR / folder for folder in BEAM_EXPORT_FOLDERS),
             project_dir / "ant_files",
             project_dir / "linkCalc",
             project_dir / "netsim",
@@ -222,7 +230,7 @@ def stage_is_applicable(
     has_enabled_ffs: bool,
     has_touchstone: bool,
 ) -> bool:
-    if stage_key in {"beam", "compliance"}:
+    if stage_key in {"beam", "adf", "compliance"}:
         return has_enabled_ffs
     if stage_key == "extract":
         return has_enabled_ffs or has_touchstone
