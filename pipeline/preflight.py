@@ -45,7 +45,6 @@ def collect_preflight_issues(
     needs_ffs = bool(requested & {"beam", "compliance", "extract", "plot", "datasheet"})
     needs_frequency = bool(requested & {"extract", "plot", "vswr", "datasheet"})
     needs_touchstone = bool(requested & {"vswr", "datasheet"})
-    needs_technical_data = "datasheet" in requested
     needs_template = "datasheet" in requested
 
     issues: list[PreflightIssue] = []
@@ -70,10 +69,8 @@ def collect_preflight_issues(
             )
         )
 
-    if needs_technical_data:
-        if not technical_data:
-            issues.append(PreflightIssue("missing_technical_data", "Select a Technical Data workbook or Google Sheet."))
-        elif technical_data_is_url and not technical_data_is_google_sheet:
+    if "datasheet" in requested and technical_data:
+        if technical_data_is_url and not technical_data_is_google_sheet:
             issues.append(
                 PreflightIssue(
                     "invalid_technical_data_url",

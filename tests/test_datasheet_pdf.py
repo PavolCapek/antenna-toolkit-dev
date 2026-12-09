@@ -490,6 +490,38 @@ class DatasheetPdfTests(unittest.TestCase):
         pd.DataFrame(rows).to_excel(self.technical_workbook, sheet_name="Sheet1", index=False, header=False)
 
     @pytest.mark.export_acceptance
+    def test_bundled_templates_use_placeholders_without_technical_data(self) -> None:
+        for name, examples in (
+            ("Datasheet - RFE.pdf", ("TwistPort™ Waveguide Connector", "160 km/h", "312 mm")),
+            ("Datasheet - Netqui - 1Pol.pdf", ("150W", "1142 x", "1218 x", "8517710000")),
+        ):
+            with self.subTest(template=name):
+                result = build_datasheet_pdf(
+                    self.output_pdf,
+                    REPO_ROOT / "Templates" / name,
+                    self.extract_workbook,
+                    project_name="Prototype 5800",
+                    radiation_frequencies_ghz=[],
+                )
+                self.assertEqual(result["Antenna Name"], "Prototype 5800")
+                self.assertEqual(result["Product ID"], "text_placeholder")
+                with fitz.open(self.output_pdf) as pdf:
+                    first_page = pdf[0].get_text()
+                    text = "\n".join(page.get_text() for page in pdf)
+                    self.assertIn("Prototype 5800", first_page)
+                    self.assertIn("text_placeholder", first_page)
+                    self.assertIn("19.5 dBi", first_page)
+                    self.assertIn("Dimensions placeholder", first_page)
+                    self.assertIn("ANTENNA GAIN", pdf[1].get_text())
+                    self.assertNotIn("PRODUCT_ID_PLACEHOLDER", text)
+                    self.assertNotIn("lorem ipsum", text.lower())
+                    for example in examples:
+                        self.assertNotIn(example, text)
+                    if "Netqui" in name:
+                        self.assertIn("MANUFACTURER INFORMATION", text)
+                        self.assertIn("sales@netqui.com", text)
+
+    @pytest.mark.export_acceptance
     def test_empty_radiation_selection_removes_pattern_content_in_bundled_templates(self) -> None:
         for name in ("Datasheet - RFE.pdf", "Datasheet - Netqui - 1Pol.pdf"):
             with self.subTest(template=name):

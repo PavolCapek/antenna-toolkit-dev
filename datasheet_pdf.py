@@ -1417,6 +1417,7 @@ def _replace_header_placeholders(
     entries: list[TechnicalDataEntry],
     *,
     registered_fonts: set[str],
+    project_name: str | None = None,
 ) -> dict[str, str]:
     data_by_key = _technical_data_by_key(entries)
     replacements: dict[str, str] = {}
@@ -1426,7 +1427,9 @@ def _replace_header_placeholders(
     )
     for key, placeholders in placeholder_groups:
         entry = data_by_key.get(key)
-        text, is_missing = _text_or_placeholder(entry.value if entry is not None else "")
+        fallback = (project_name or "") if key == "antenna name" else ""
+        value = entry.value if entry is not None else fallback
+        text, is_missing = _text_or_placeholder(value)
         replacements[key] = text
         for page in doc:
             spans = [
@@ -1446,6 +1449,112 @@ def _replace_header_placeholders(
                     color=MISSING_VALUE_COLOR if is_missing else None,
                 )
     return replacements
+
+
+def _replace_sample_spans(
+    page: fitz.Page,
+    spans: list[TextSpan],
+    placeholder: str,
+    registered_fonts: set[str],
+) -> None:
+    if not spans:
+        return
+    for span in spans[1:]:
+        page.add_redact_annot(span.bbox, fill=None)
+    if len(spans) > 1:
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=0)
+    _replace_exact_span_text(page, spans[0], placeholder, registered_fonts=registered_fonts, color=MISSING_VALUE_COLOR)
+
+
+def _replace_sample_descriptions(page: fitz.Page, registered_fonts: set[str]) -> None:
+    spans = _extract_page_spans(page)
+    section_headings = {"PERFORMANCE FEATURES", "DESIGN", "ELECTRICAL DATA", "PRODUCT DIMENSIONS", "TECHNICAL DATA"}
+    boundaries = sorted({0.0, page.rect.y1, *(
+        span.bbox.y0 for span in spans if _normalized_span_text(span.text) in section_headings
+    )})
+    for top, bottom in zip(boundaries, boundaries[1:]):
+        section = sorted((span for span in spans if top <= span.bbox.y0 < bottom), key=lambda span: span.bbox.y0)
+        used_columns: list[float] = []
+        for marker in section:
+            left = marker.bbox.x0
+            if not _normalized_span_text(marker.text).startswith("LOREM IPSUM"):
+                continue
+            if any(abs(column - left) <= 2 for column in used_columns):
+                continue
+            used_columns.append(left)
+            sample = [
+                span for span in section
+                if marker.bbox.y0 <= span.bbox.y0 and abs(span.bbox.x0 - left) <= 2
+                and "PLACEHOLDER" not in span.text.upper()
+            ]
+            _replace_sample_spans(page, sample, "Description placeholder", registered_fonts)
+
+
+def _replace_sample_packaging(page: fitz.Page, registered_fonts: set[str]) -> None:
+    spans = _extract_page_spans(page)
+    by_label = {_normalized_span_text(span.text): span for span in spans}
+    manufacturer = by_label.get("MANUFACTURER INFORMATION")
+    carton = by_label.get("SINGLE UNIT IN CARTON BOX.")
+    if manufacturer is None or carton is None or "PACKAGING" not in by_label:
+        return
+    rows = [carton, *(by_label[key] for key in (
+        "HS CODE:", "COUNTRY OF ORIGIN:", "BOX DIMENSIONS:", "BOX WEIGHT:", "WHAT IS IN THE BOX:",
+    ) if key in by_label)]
+    row_bottom = rows[-1].bbox.y1 + 2 * carton.bbox.height
+    values = [
+        span for span in spans
+        if carton.bbox.x1 < span.bbox.x0 < manufacturer.bbox.x0
+        and carton.bbox.y0 - 1 <= span.bbox.y0 < row_bottom
+    ]
+    _replace_exact_span_text(page, carton, "Packaging type:", registered_fonts=registered_fonts)
+    for idx, row in enumerate(rows):
+        next_top = rows[idx + 1].bbox.y0 if idx + 1 < len(rows) else row_bottom
+        sample = sorted(
+            (span for span in values if row.bbox.y0 - 1 <= span.bbox.y0 < next_top - 1),
+            key=lambda span: span.bbox.y0,
+        )
+        _replace_sample_spans(page, sample, TECHNICAL_DATA_PLACEHOLDER, registered_fonts)
+
+
+def _replace_sample_dimensions(page: fitz.Page, registered_fonts: set[str]) -> None:
+    spans = _extract_page_spans(page)
+    heading = next((span for span in spans if _normalized_span_text(span.text) == "PRODUCT DIMENSIONS"), None)
+    if heading is None:
+        return
+    dimensions = [
+        span for span in spans
+        if span.bbox.y0 >= heading.bbox.y1 and span.bbox.x0 >= heading.bbox.x0 - 8
+        and re.fullmatch(r"\d+(?:[.,]\d+)?\s+mm\s*\([\d.,]+\s+inch\)", span.text, flags=re.IGNORECASE)
+    ]
+    # Use a horizontal label as the insertion point and erase the other example dimensions.
+    dimensions.sort(key=lambda span: (span.bbox.height > span.bbox.width, span.bbox.y0))
+    _replace_sample_spans(page, dimensions, "Dimensions placeholder", registered_fonts)
+
+
+def _replace_netqui_sample_dimensions(page: fitz.Page) -> None:
+    spans = _extract_page_spans(page)
+    heading = next((
+        span for span in spans if _normalized_span_text(span.text) in {"DIMENSIONS", "DIMMENSIONS"}
+    ), None)
+    if heading is None:
+        return
+    placeholders = [span.bbox for span in spans if _normalized_span_text(span.text) == "IMAGE PLACEHOLDER"]
+    for info in page.get_image_info():
+        rect = fitz.Rect(info["bbox"])
+        if rect.y0 < heading.bbox.y0 or not any(rect.contains(label) for label in placeholders):
+            continue
+        # The example dimensions are baked into the image. Preserve the heading above it.
+        image_area = fitz.Rect(rect.x0, max(rect.y0, heading.bbox.y1 + 1), rect.x1, rect.y1)
+        page.add_redact_annot(image_area, fill=(1.0, 1.0, 1.0))
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_REMOVE, graphics=0)
+        frame = fitz.Rect(rect.x0 + 1, image_area.y0 + 3, rect.x1 - 1, rect.y1 - 1)
+        page.draw_rect(frame, color=(0.7, 0.7, 0.7), width=0.5)
+        center = (frame.y0 + frame.y1) / 2
+        page.insert_textbox(
+            fitz.Rect(frame.x0, center - 7, frame.x1, center + 10),
+            "Dimensions placeholder", fontsize=10, align=fitz.TEXT_ALIGN_CENTER, color=MISSING_VALUE_COLOR,
+        )
+        return
 
 
 def _update_footer_dates(
@@ -1487,15 +1596,15 @@ def _apply_technical_data(
     doc: fitz.Document,
     entries: list[TechnicalDataEntry],
     tables: ResolvedDatasheetTables,
-    generated_at: datetime,
     *,
     adapter: DatasheetTemplateAdapter | None = None,
     registered_fonts: set[str],
+    project_name: str | None = None,
 ) -> dict[str, str]:
-    header_values = _replace_header_placeholders(doc, entries, registered_fonts=registered_fonts)
+    header_values = _replace_header_placeholders(
+        doc, entries, registered_fonts=registered_fonts, project_name=project_name,
+    )
     _replace_technical_table(doc, tables, adapter=adapter, registered_fonts=registered_fonts)
-    antenna_name = header_values.get("antenna name") or TECHNICAL_DATA_PLACEHOLDER
-    _update_footer_page_numbers(doc, antenna_name, generated_at, registered_fonts=registered_fonts)
     return {
         "Antenna Name": header_values.get("antenna name", ""),
         "Product ID": header_values.get("product id", ""),
@@ -4890,6 +4999,8 @@ def build_datasheet_pdf(
     cartesian_figure_height: float | None = None,
     polar_figure_size: float | None = None,
     technical_data_sheet: str | None = None,
+    *,
+    project_name: str | None = None,
 ) -> dict[str, str]:
     total_steps = 4 if technical_data_workbook else 3
     emit_progress("datasheet", 1, total_steps, f"Loading {extract_workbook.name}")
@@ -4928,17 +5039,17 @@ def build_datasheet_pdf(
         next_step = 2
         if technical_data_workbook:
             emit_progress("datasheet", next_step, total_steps, f"Loading {technical_data_workbook.name}")
-            replacements.update(
-                _apply_technical_data(
-                    doc,
-                    model.technical_entries,
-                    tables,
-                    now,
-                    adapter=adapter,
-                    registered_fonts=registered_fonts,
-                )
-            )
             next_step += 1
+        replacements.update(
+            _apply_technical_data(
+                doc,
+                model.technical_entries,
+                tables,
+                adapter=adapter,
+                registered_fonts=registered_fonts,
+                project_name=project_name if technical_data_workbook is None else None,
+            )
+        )
 
         page = doc[0]
         for slot in slots.values():
@@ -4989,6 +5100,15 @@ def build_datasheet_pdf(
                 registered_fonts=registered_fonts,
             )
             _redraw_template_table_separators(doc[0], adapter)
+        if technical_data_workbook is None and adapter is not None:
+            if adapter.key == "rfe":
+                _replace_sample_descriptions(doc[0], registered_fonts)
+                _replace_sample_dimensions(doc[0], registered_fonts)
+            elif adapter.technical_layout_mode in {"netqui", "netqui_1pol"}:
+                _replace_sample_descriptions(doc[0], registered_fonts)
+                _replace_netqui_sample_dimensions(doc[0])
+                for page in list(doc)[1:]:
+                    _replace_sample_packaging(page, registered_fonts)
         emit_progress("datasheet", next_step, total_steps, "Embedding chart assets")
         selected_radiation_frequencies = _normalize_selected_radiation_frequencies(radiation_frequencies_ghz)
         _replace_chart_images(
@@ -5004,6 +5124,7 @@ def build_datasheet_pdf(
             cartesian_figure_height=cartesian_figure_height,
             polar_figure_size=polar_figure_size,
         )
+        _update_footer_page_numbers(doc, replacements["Antenna Name"], now, registered_fonts=registered_fonts)
         _update_footer_dates(doc, now, registered_fonts=registered_fonts)
         doc.set_metadata(output_metadata)
         if hasattr(doc, "set_xml_metadata"):
@@ -5023,6 +5144,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--extract-workbook", type=Path, required=True, help="Extracted workbook path.")
     parser.add_argument("--technical-data-workbook", type=Path, help="Technical Data Excel workbook path.")
     parser.add_argument("--technical-data-sheet", help="Technical Data workbook sheet name.")
+    parser.add_argument("--project-name", help="Antenna name to use when no Technical Data workbook is supplied.")
     parser.add_argument("--metadata-author", help="Author value to write into the PDF metadata.")
     parser.add_argument("--radiation-frequencies-ghz", help="Comma-separated radiation pattern frequencies to include in GHz.")
     parser.add_argument("--cartesian-figure-width", type=float, help="Current cartesian figure width in inches.")
@@ -5057,6 +5179,7 @@ def main() -> int:
             cartesian_figure_width=args.cartesian_figure_width,
             cartesian_figure_height=args.cartesian_figure_height,
             polar_figure_size=args.polar_figure_size,
+            project_name=args.project_name,
         )
     except Exception as exc:
         print(f"ERROR: {exc}")

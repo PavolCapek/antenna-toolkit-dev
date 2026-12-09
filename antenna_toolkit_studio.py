@@ -1104,7 +1104,7 @@ class HelpWindow(QWidget):
         workspace_card = Card("Workspace guide", "Flow")
         workspace_note = QLabel(
             "1. Create or select a project.\n"
-            "2. Open Project in the sidebar and add the far-field, Touchstone, and Technical data sources.\n"
+            "2. Open Project in the sidebar and add far-field and Touchstone files. Technical data is optional.\n"
             "3. Choose a preset for the project and select the radiation frequencies under Document.\n"
             "4. Open Generate to see which steps are needed and select Generate PDF.\n"
             "5. Review the finished PDF or open related files from Output files."
@@ -2088,7 +2088,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         touchstone_card.body.addLayout(touchstone_actions)
         ffs_card.body.addWidget(self.ffs_actions, 0, Qt.AlignLeft)
 
-        technical_data_card = Card("Technical data")
+        technical_data_card = Card("Technical data (optional)")
         technical_data_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.technical_data_mode = QTabBar()
         self.technical_data_mode.addTab("Excel workbook")
@@ -2109,6 +2109,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.google_sheet_technical_data_button = QPushButton("Use Google Sheet"); self.google_sheet_technical_data_button.clicked.connect(self.use_google_sheet_technical_data)
         self.google_credentials_button = QPushButton("Google Sign In"); self.google_credentials_button.clicked.connect(self.configure_google_sheet_credentials)
         self.open_technical_data_button = QPushButton("Open source"); self.open_technical_data_button.clicked.connect(self.open_technical_data_source)
+        self.clear_technical_data_button = QPushButton("Clear source")
+        self.clear_technical_data_button.clicked.connect(self.clear_technical_data)
         self.select_technical_data_button.setToolTip("Choose the Excel workbook containing Antenna Name, Product ID, and Technical Data rows.")
         self.google_sheet_technical_data_button.setToolTip("Use a private Google Sheet as the Technical Data source. It will be downloaded as XLSX on each datasheet run.")
         self.google_credentials_button.setToolTip("Select OAuth client credentials and sign in to Google for private Sheet downloads.")
@@ -2119,6 +2121,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             self.google_sheet_technical_data_button,
             self.google_credentials_button,
             self.open_technical_data_button,
+            self.clear_technical_data_button,
         ):
             technical_data_actions.addWidget(button)
         technical_data_actions.addStretch(1)
@@ -2258,11 +2261,15 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
     def _sync_technical_data_mode(self, *_args) -> None:
         google = self.technical_data_mode.currentIndex() == 1
         using_google = self.technical_data_is_google_sheet()
-        different_mode = bool(self.selected_technical_data() and google != using_google)
-        self.desk_technical_mode_note.setVisible(different_mode)
-        self.desk_technical_mode_note.setText(
-            "A Google Sheet is currently selected." if using_google else "An Excel workbook is currently selected."
-        )
+        has_source = bool(self.selected_technical_data())
+        different_mode = has_source and google != using_google
+        self.desk_technical_mode_note.setVisible(different_mode or not has_source)
+        if different_mode:
+            self.desk_technical_mode_note.setText(
+                "A Google Sheet is currently selected." if using_google else "An Excel workbook is currently selected."
+            )
+        elif not has_source:
+            self.desk_technical_mode_note.setText("The PDF will show placeholders for missing specifications.")
         self.technical_data_field.setVisible(not different_mode)
         self.technical_data_field.setPlaceholderText(
             "Choose a Google Sheet" if google else "Select an .xlsx or .xlsm file"
@@ -3164,7 +3171,9 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             snapshot["touchstone"] = self._path_fingerprint(self.selected_s2p())
         if stage_key == "datasheet":
             snapshot["technical_data"] = self._technical_data_snapshot()
-            if self._technical_sheet_override:
+            if not self.selected_technical_data():
+                snapshot["project_name"] = self.active_project_name
+            elif self._technical_sheet_override:
                 snapshot["technical_data_sheet"] = self._technical_sheet_override
             frequencies = None if self._project_radiation_frequencies is None else self.selected_radiation_frequencies()
             snapshot["radiation_pattern_frequencies_ghz"] = frequencies
@@ -3287,7 +3296,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             stage_key,
             has_enabled_ffs=bool(self.selected_ffs()),
             has_touchstone=bool(self.selected_s2p()),
-            has_technical_data=bool(self.selected_technical_data()),
         )
 
     def _snapshot_with_current_input_paths(self, snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -3555,10 +3563,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         output.write_bytes(response.content)
         return output
 
-    def prepare_technical_data_workbook(self) -> str:
+    def prepare_technical_data_workbook(self) -> str | None:
         source = self.selected_technical_data()
         if not source:
-            return ""
+            return None
         if self.technical_data_is_google_sheet():
             return self.prepare_google_technical_data(source)
         try:
@@ -3723,6 +3731,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.clear_s2p_action.setEnabled(has_project and not is_running and bool(self.selected_s2p()))
         self.open_s2p_action.setEnabled(has_project and not is_running and bool(self.selected_s2p()))
         self.open_technical_data_button.setEnabled(has_project and not is_running and bool(self.selected_technical_data()))
+        self.clear_technical_data_button.setEnabled(has_project and not is_running and bool(self.selected_technical_data()))
         self._update_ffs_action_state()
         self._update_preset_action_state()
 

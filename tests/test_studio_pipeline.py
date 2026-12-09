@@ -108,10 +108,10 @@ class StudioPipelineTests(unittest.TestCase):
             stage_generated_directories("plot", project_dir=project_dir),
             [project_dir / "polar_combined", project_dir / "polar_single"],
         )
-        self.assertTrue(stage_is_applicable("datasheet", has_enabled_ffs=True, has_touchstone=True, has_technical_data=True))
-        self.assertFalse(stage_is_applicable("datasheet", has_enabled_ffs=True, has_touchstone=False, has_technical_data=True))
-        self.assertTrue(stage_is_applicable("vswr", has_enabled_ffs=False, has_touchstone=True, has_technical_data=False))
-        self.assertTrue(stage_is_applicable("compliance", has_enabled_ffs=True, has_touchstone=False, has_technical_data=False))
+        self.assertTrue(stage_is_applicable("datasheet", has_enabled_ffs=True, has_touchstone=True))
+        self.assertFalse(stage_is_applicable("datasheet", has_enabled_ffs=True, has_touchstone=False))
+        self.assertTrue(stage_is_applicable("vswr", has_enabled_ffs=False, has_touchstone=True))
+        self.assertTrue(stage_is_applicable("compliance", has_enabled_ffs=True, has_touchstone=False))
 
     def test_compliance_stage_has_output_and_version(self) -> None:
         project_dir = Path("project")

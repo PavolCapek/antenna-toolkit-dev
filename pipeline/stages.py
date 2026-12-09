@@ -189,14 +189,13 @@ def stage_is_applicable(
     *,
     has_enabled_ffs: bool,
     has_touchstone: bool,
-    has_technical_data: bool,
 ) -> bool:
     if stage_key in {"beam", "compliance"}:
         return has_enabled_ffs
     if stage_key == "extract":
         return has_enabled_ffs or has_touchstone
     if stage_key == "datasheet":
-        return has_enabled_ffs and has_touchstone and has_technical_data
+        return has_enabled_ffs and has_touchstone
     if stage_key == "plot":
         return has_enabled_ffs
     if stage_key == "vswr":

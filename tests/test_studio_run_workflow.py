@@ -65,6 +65,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
     def test_run_preflight_reports_all_full_pipeline_blockers(self) -> None:
         missing_ffs = Path(self.temp_dir.name) / "missing.ffs"
         self.window._add_ffs_files([str(missing_ffs)])
+        self.window._set_technical_data(str(Path(self.temp_dir.name) / "missing.xlsx"))
         self.assign_preset(shared_fmin=6.0, shared_fmax=5.0)
         self.app.processEvents()
 
@@ -378,38 +379,29 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertFalse(actions["plot"].isEnabled())
 
     @pytest.mark.export_acceptance
-    def test_run_full_queues_datasheet_stage(self) -> None:
+    def test_run_full_queues_datasheet_stage_without_technical_data(self) -> None:
         ffs_path = Path(self.temp_dir.name) / "sample.ffs"
         s2p_path = Path(self.temp_dir.name) / "sample.s2p"
-        technical_data_path = Path(self.temp_dir.name) / "technical.xlsx"
         ffs_path.write_text(
             "// #Frequencies\n2\nRadiated/Accepted/Stimulated Power\n0.1\n0.2\n0.3\n4.9e9\n\n0.1\n0.2\n0.3\n6.0e9\n",
             encoding="utf-8",
         )
         s2p_path.write_text("s2p", encoding="utf-8")
-        technical_data_path.write_text("xlsx", encoding="utf-8")
         self.window._add_ffs_files([{"path": str(ffs_path), "enabled": True, "port_label": "Port 1"}])
         self.window.refresh_radiation_frequency_list()
         self.window._set_radiation_frequency_selection([4.9, 6.0])
         self.window._set_touchstone(str(s2p_path))
-        self.window._set_technical_data(str(technical_data_path))
         self.assign_preset(
             pdf_metadata_author="Pipeline Author", adf_manufacturer="Pipeline Maker",
             compliance_fmin=4.9, compliance_fmax=6.1, compliance_sector_width=90.0,
             compliance_sector_center=5.5,
+            cartesian_figure_width=9.75, cartesian_figure_height=4.5, polar_figure_size=7.75,
+            polar_azimuth_line_1_color="#111111", polar_azimuth_line_1_style="solid",
+            polar_azimuth_line_2_color="#222222", polar_azimuth_line_2_style="dashed",
+            polar_elevation_line_1_color="#333333", polar_elevation_line_1_style="dashed",
+            polar_elevation_line_2_color="#444444", polar_elevation_line_2_style="solid",
         )
         self.window.adf_model.setText("Pipeline Model")
-        self.window.cartesian_figure_width.setValue(9.75)
-        self.window.cartesian_figure_height.setValue(4.5)
-        self.window.polar_figure_size.setValue(7.75)
-        self.window.polar_azimuth_line1.set_color("#111111")
-        self.window.polar_azimuth_line1.set_style("solid")
-        self.window.polar_azimuth_line2.set_color("#222222")
-        self.window.polar_azimuth_line2.set_style("dashed")
-        self.window.polar_elevation_line1.set_color("#333333")
-        self.window.polar_elevation_line1.set_style("dashed")
-        self.window.polar_elevation_line2.set_color("#444444")
-        self.window.polar_elevation_line2.set_style("solid")
         self.app.processEvents()
 
         queued: list[str] = []
@@ -467,6 +459,8 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertEqual(queued_args["vswr"][queued_args["vswr"].index("--cartesian-figure-width") + 1], "9.75")
         self.assertEqual(queued_args["vswr"][queued_args["vswr"].index("--cartesian-figure-height") + 1], "4.5")
         self.assertIn("--template", queued_args["datasheet"])
+        self.assertNotIn("--technical-data-workbook", queued_args["datasheet"])
+        self.assertEqual(queued_args["datasheet"][queued_args["datasheet"].index("--project-name") + 1], self.project.name)
         self.assertEqual(Path(queued_args["datasheet"][queued_args["datasheet"].index("--template") + 1]).name, "Datasheet - RFE.pdf")
         self.assertIn("--metadata-author", queued_args["datasheet"])
         self.assertEqual(queued_args["datasheet"][queued_args["datasheet"].index("--metadata-author") + 1], "Pipeline Author")
@@ -513,20 +507,14 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         ffs_path = Path(self.temp_dir.name) / "plot_sample.ffs"
         ffs_path.write_text("ffs", encoding="utf-8")
         self.window._add_ffs_files([{"path": str(ffs_path), "enabled": True, "port_label": "+45"}])
-        self.window.beamwidth_3db_color.set_color("#aa0000")
-        self.window.beamwidth_6db_color.set_color("#777777")
-        self.window.beamwidth_10db_color.set_color("#111111")
-        self.window.cartesian_figure_width.setValue(9.25)
-        self.window.cartesian_figure_height.setValue(3.75)
-        self.window.polar_figure_size.setValue(6.5)
-        self.window.polar_azimuth_line1.set_color("#121212")
-        self.window.polar_azimuth_line1.set_style("dashed")
-        self.window.polar_azimuth_line2.set_color("#232323")
-        self.window.polar_azimuth_line2.set_style("solid")
-        self.window.polar_elevation_line1.set_color("#343434")
-        self.window.polar_elevation_line1.set_style("solid")
-        self.window.polar_elevation_line2.set_color("#454545")
-        self.window.polar_elevation_line2.set_style("dashed")
+        self.assign_preset(
+            beamwidth_3db_color="#aa0000", beamwidth_6db_color="#777777", beamwidth_10db_color="#111111",
+            cartesian_figure_width=9.25, cartesian_figure_height=3.75, polar_figure_size=6.5,
+            polar_azimuth_line_1_color="#121212", polar_azimuth_line_1_style="dashed",
+            polar_azimuth_line_2_color="#232323", polar_azimuth_line_2_style="solid",
+            polar_elevation_line_1_color="#343434", polar_elevation_line_1_style="solid",
+            polar_elevation_line_2_color="#454545", polar_elevation_line_2_style="dashed",
+        )
         self.app.processEvents()
 
         queued: list[str] = []
@@ -548,7 +536,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertIn("--beamwidth-db-colors", plot_args)
         self.assertEqual(
             plot_args[plot_args.index("--beamwidth-db-colors") + 1],
-            "#aa0000,#777777,#111111",
+            "#AA0000,#777777,#111111",
         )
         self.assertEqual(plot_args[plot_args.index("--cartesian-figure-width") + 1], "9.25")
         self.assertEqual(plot_args[plot_args.index("--cartesian-figure-height") + 1], "3.75")

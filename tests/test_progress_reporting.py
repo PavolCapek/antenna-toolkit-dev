@@ -159,6 +159,7 @@ class ProgressReportingTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.metadata = {}
                 self.page = FakePage()
+                self.page_count = 1
 
             def __enter__(self) -> "FakeDoc":
                 return self
@@ -213,7 +214,11 @@ class ProgressReportingTests(unittest.TestCase):
                 result = datasheet_pdf.build_datasheet_pdf(output, template, workbook)
                 self.assertTrue(output.exists())
 
-        self.assertEqual(result, replacements)
+        self.assertEqual(result, {
+            **replacements,
+            "Antenna Name": datasheet_pdf.TECHNICAL_DATA_PLACEHOLDER,
+            "Product ID": datasheet_pdf.TECHNICAL_DATA_PLACEHOLDER,
+        })
         payloads = progress_lines(buffer.getvalue())
         self.assertEqual([payload["current"] for payload in payloads], [1, 2, 3])
 

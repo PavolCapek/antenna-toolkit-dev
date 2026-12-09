@@ -42,6 +42,31 @@ class GenerationDeskTests(StudioDirtyStateBase):
         assert list(plan) == ["beam", "extract", "plot", "datasheet"]
         assert plan["extract"] == "Rebuild after Workbook"
 
+    def test_generate_pdf_with_technical_data_cleared(self) -> None:
+        self.configure_sources()
+        window = self.window
+        window._technical_sheet_override = "Technical Data"
+        previous = window._current_stage_snapshot("datasheet")
+        window.clear_technical_data_button.click()
+        assert not window.selected_technical_data()
+        assert not window._technical_sheet_override
+        assert window._current_stage_snapshot("datasheet") != previous
+        assert window._stage_is_applicable("datasheet")
+        assert not window._run_preflight_issues(list(DATASHEET_STAGES))
+        assert window.project_run_full_action.isEnabled()
+        assert window.desk_source_checks[2].text() == "Technical data omitted"
+
+        with mock.patch.object(window, "_enqueue_stage_batch") as enqueue:
+            window._show_desk_page(1)
+            assert window.desk_run_action.text() == "Generate PDF"
+            window.desk_run_action.click()
+        commands = dict(enqueue.call_args.args[0])
+        assert list(commands) == list(DATASHEET_STAGES)
+        assert "--technical-data-workbook" not in commands["datasheet"]
+        assert "--technical-data-sheet" not in commands["datasheet"]
+        assert commands["datasheet"][commands["datasheet"].index("--project-name") + 1] == self.project.name
+        assert not window.project_store.load_project(self.project.slug).technical_data_file
+
     def test_retry_resumes_at_failed_plot_and_finishes_pdf(self) -> None:
         workbook = self.configure_sources()
         self.window.deduced_beam_output().touch()

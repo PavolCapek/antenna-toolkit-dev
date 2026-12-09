@@ -367,7 +367,7 @@ class StudioRunMixin:
                 or (settings.compliance_fmin > 0 and settings.compliance_fmax > 0)
             ),
         )
-        if "datasheet" in stage_keys and self._technical_sheet_override:
+        if "datasheet" in stage_keys and technical_data and self._technical_sheet_override:
             sheets = self.local_technical_sheet_names()
             if sheets and self._technical_sheet_override not in sheets:
                 issues.append(PreflightIssue("invalid_technical_data_sheet", "Select an available Technical data sheet."))
@@ -473,7 +473,7 @@ class StudioRunMixin:
     def _enqueue_stage_run_sequence(
         self, stage_keys: list[str], *, batch: bool = False, prepared_workbook: str | None = None,
     ) -> bool:
-        technical_data_workbook = prepared_workbook or ""
+        technical_data_workbook = prepared_workbook
         if "datasheet" in stage_keys and prepared_workbook is None:
             try:
                 technical_data_workbook = self.prepare_technical_data_workbook()
@@ -522,6 +522,7 @@ class StudioRunMixin:
                     template_path=self.selected_datasheet_template_path(),
                     technical_data_workbook=technical_data_workbook,
                     technical_data_sheet=self._technical_data_sheet_name(),
+                    project_name=self.active_project_name,
                     metadata_author=self.selected_pdf_metadata_author(),
                     radiation_frequencies_ghz=self.radiation_frequencies_arg(),
                     context=context,
@@ -818,6 +819,7 @@ class StudioRunMixin:
             extract_workbook=extract_output,
             technical_data_workbook=technical_data_workbook,
             technical_data_sheet=self._technical_data_sheet_name(),
+            project_name=self.active_project_name,
             settings=settings,
             metadata_author=self.selected_pdf_metadata_author(),
             radiation_frequencies_ghz=self.radiation_frequencies_arg(),
@@ -909,6 +911,7 @@ class StudioRunMixin:
                 template_path=template_path,
                 technical_data_workbook=technical_data_workbook,
                 technical_data_sheet=self._technical_data_sheet_name(),
+                project_name=self.active_project_name,
                 metadata_author=self.selected_pdf_metadata_author(),
                 radiation_frequencies_ghz=self.radiation_frequencies_arg(),
                 context=context,

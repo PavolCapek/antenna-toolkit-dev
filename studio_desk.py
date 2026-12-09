@@ -411,9 +411,10 @@ class GenerationDeskMixin:
         self.desk_state_label(self.desk_touchstone_state, "ready" if touchstone_ready else "warning")
         for label, (title, prefixes) in zip(self.desk_source_checks, by_source):
             issue = next((item for item in issues if item.code.startswith(prefixes)), None)
-            label.setText(issue.message if issue else f"{title} ready")
+            optional_missing = title == "Technical data" and not self.selected_technical_data()
+            label.setText(issue.message if issue else "Technical data omitted" if optional_missing else f"{title} ready")
             label.setVisible(bool(self.active_project_slug))
-            self.desk_state_label(label, "warning" if issue else "ready")
+            self.desk_state_label(label, "warning" if issue else "" if optional_missing else "ready")
         technical_issue = next(
             (issue for issue in issues if issue.code.startswith(by_source[2][1])), None
         )

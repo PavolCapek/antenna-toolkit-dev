@@ -17,7 +17,7 @@ This Windows PySide6 app processes CST far-field `.ffs` exports and Touchstone `
 
 - **Project** saves source paths, port labels, worksheet, radiation frequencies, ADF model, the linked preset name, and run history. An empty link uses built-in defaults. **Presets** owns the reusable settings. **Save preset** writes to `Presets/` and refreshes linked projects. **Duplicate preset** creates a variant. **Use preset** previews and changes the project link.
 - In schema v9, Studio converts older projects' custom effective settings into named presets and drops the copied values from the project. It migrates unopened legacy projects linked to a preset before overwriting that preset. Project bundles include the saved preset, and imports preserve it when a local preset with the same name differs. Missing links block generation until reassigned. Run snapshots keep their existing format.
-- Run readiness, validation, and the Generate PDF, Full Pipeline, stage, and needed-output actions use common preflight checks in `pipeline/preflight.py`. A project's optional local Technical data worksheet is stored with its source. Existing projects keep automatic worksheet selection, with **Datasheet** as the Google Sheet default.
+- Run readiness, validation, and the Generate PDF, Full Pipeline, stage, and needed-output actions use common preflight checks in `pipeline/preflight.py`. Technical data is optional. A PDF without a source uses the project name, measured values, and placeholders for missing specifications. Selected sources still undergo validation. The worksheet choice is stored with its source, with **Datasheet** as the Google Sheet default.
 
 ## Generation Desk UI design
 
