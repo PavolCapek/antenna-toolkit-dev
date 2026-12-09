@@ -43,6 +43,7 @@ from pipeline.settings import (
     default_preset_settings,
 )
 from pipeline.stages import (
+    plot_manifest_matches_outputs,
     stage_generated_directories,
     stage_is_applicable,
     stage_output_files,
@@ -53,7 +54,7 @@ from pipeline.stages import (
 from pipeline.versions import DATASHEET_RENDER_VERSION, PLOT_ASSET_STYLE_VERSION, VSWR_ASSET_STYLE_VERSION
 from studio_desk import (
     DeskPage, FrequencyList, GenerationDeskMixin, datasheet_template_label,
-    detail, heading, panel as desk_panel, set_row, table,
+    detail, heading, set_row, table,
 )
 from studio_run import StudioRunMixin
 from studio_runtime import (
@@ -631,65 +632,6 @@ class ResponsiveCardPanel(QWidget):
             row = index // columns
             column = index % columns
             self.grid.addWidget(card, row, column)
-
-
-class ResponsiveInputsPanel(QWidget):
-    def __init__(self, main_min_width: int = 520, side_width: int = 400):
-        super().__init__()
-        self.main_min_width = max(360, main_min_width)
-        self.side_width = max(320, side_width)
-        self._main: QWidget | None = None
-        self._side: QWidget | None = None
-        self._stacked: bool | None = None
-        self.grid = QGridLayout(self)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setHorizontalSpacing(12)
-        self.grid.setVerticalSpacing(12)
-
-    def set_cards(self, main: QWidget, side: QWidget) -> None:
-        self._main = main
-        self._side = side
-        self.refresh_layout(force=True)
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self.refresh_layout()
-
-    def _should_stack(self) -> bool:
-        width = max(0, self.width())
-        ancestor = self.parentWidget()
-        while ancestor is not None:
-            if isinstance(ancestor, QScrollArea):
-                margins = ancestor.widget().layout().contentsMargins()
-                width = min(width, ancestor.viewport().width() - margins.left() - margins.right())
-                break
-            ancestor = ancestor.parentWidget()
-        gap = max(0, self.grid.horizontalSpacing())
-        return width < self.main_min_width + self.side_width + gap
-
-    def refresh_layout(self, force: bool = False) -> None:
-        if self._main is None or self._side is None:
-            return
-        stacked = self._should_stack()
-        if not force and stacked == self._stacked:
-            return
-        self._stacked = stacked
-        while self.grid.count():
-            self.grid.takeAt(0)
-        if stacked:
-            self._side.setMaximumWidth(16777215)
-            self.grid.setColumnStretch(0, 1)
-            self.grid.setColumnStretch(1, 0)
-            self.grid.setColumnMinimumWidth(1, 0)
-            self.grid.addWidget(self._main, 0, 0)
-            self.grid.addWidget(self._side, 1, 0)
-            return
-        self._side.setMaximumWidth(self.side_width)
-        self.grid.setColumnStretch(0, 1)
-        self.grid.setColumnStretch(1, 0)
-        self.grid.setColumnMinimumWidth(1, self.side_width)
-        self.grid.addWidget(self._main, 0, 0)
-        self.grid.addWidget(self._side, 0, 1)
 
 
 class ResponsiveButtonPanel(QWidget):
@@ -1320,8 +1262,8 @@ class PresetEditor(QTabWidget):
         frequency_form.setVerticalSpacing(8)
         frequency_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         frequency_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        add_form_row(frequency_form, "Minimum (GHz)", StepperField(self.shared_fmin), "Lower frequency bound used by both workbook plots and the VSWR plot. Use 0 to keep the full range.")
-        add_form_row(frequency_form, "Maximum (GHz)", StepperField(self.shared_fmax), "Upper frequency bound used by both workbook plots and the VSWR plot. Use 0 to keep the full range.")
+        add_form_row(frequency_form, "Minimum (GHz)", StepperField(self.shared_fmin), "Lower frequency bound for Extract, Plots, and VSWR. Use 0 for no lower bound.")
+        add_form_row(frequency_form, "Maximum (GHz)", StepperField(self.shared_fmax), "Upper frequency bound for Extract, Plots, and VSWR. Use 0 for no upper bound.")
         add_form_row(frequency_form, "Tick spacing (GHz)", StepperField(self.shared_xstep), "Spacing between x-axis tick labels used by both workbook plots and the VSWR plot.")
         add_form_row(frequency_form, "Frequency axis", self.shared_xlog, "Switch both workbook plots and the VSWR plot between linear and logarithmic x-axis scaling.")
         frequency_card.body.addLayout(frequency_form)
@@ -1885,6 +1827,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.busy.setRange(0, 0)
         self.busy.setTextVisible(False)
         self.project_combo = QComboBox()
+        self.project_combo.setPlaceholderText("No active project")
         self.project_combo.currentIndexChanged.connect(self.on_project_selected)
         self.project_combo.setToolTip("Select the active project.")
         self.project_save_button = QPushButton("Save project")
@@ -1928,10 +1871,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.project_save_state_indicator = HoverDiffIndicator("No project selected")
         self.project_save_state_indicator.setObjectName("saveStateIndicator")
 
-        self.workflow_tabs = QTabWidget()
-        self.workflow_tabs.setObjectName("workflowTabs")
-        self.workflow_tabs.setDocumentMode(True)
-        self.workflow_tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         run_scroll, _run_page, run_lay = make_scroll_page(self._scroll_page_layouts)
         inputs_scroll, _inputs_page, inputs_lay = make_scroll_page(self._scroll_page_layouts)
         document_scroll, _document_page, document_lay = make_scroll_page(self._scroll_page_layouts)
@@ -1939,7 +1878,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.build_desk_generate(run_lay)
         run_lay.addStretch(1)
         self.build_desk_outputs(output_lay)
-        output_lay.addStretch(1)
 
         self.preset_section = QWidget()
         preset_layout = QVBoxLayout(self.preset_section)
@@ -2128,27 +2066,9 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         technical_data_card.body.addLayout(technical_data_actions)
         self.technical_data_mode.currentChanged.connect(self._sync_technical_data_mode)
         self._sync_technical_data_mode()
-        inputs_left = QWidget()
-        inputs_left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        inputs_left_layout = QVBoxLayout(inputs_left)
-        inputs_left_layout.setContentsMargins(0, 0, 0, 0)
-        inputs_left_layout.setSpacing(12)
-        inputs_left_layout.addWidget(ffs_card)
-        inputs_left_layout.addWidget(touchstone_card)
-        inputs_left_layout.addWidget(technical_data_card)
-        inputs_panel = ResponsiveInputsPanel(main_min_width=520, side_width=400)
-        self.inputs_panel = inputs_panel
-        inputs_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        source_aside, aside_layout = desk_panel("Datasheet readiness")
-        self.desk_source_checks = [detail() for _ in range(4)]
-        for label in self.desk_source_checks:
-            aside_layout.addWidget(label)
-        self.desk_active_preset = detail()
-        aside_layout.addWidget(heading("Assigned preset"))
-        aside_layout.addWidget(self.desk_active_preset)
-        aside_layout.addStretch(1)
-        inputs_panel.set_cards(inputs_left, source_aside)
-        inputs_lay.addWidget(inputs_panel)
+        inputs_lay.addWidget(ffs_card)
+        inputs_lay.addWidget(touchstone_card)
+        inputs_lay.addWidget(technical_data_card)
         inputs_lay.addStretch(1)
 
         self.adf_model = QLineEdit(str(self.store.get("adf_model", "")))
@@ -2169,9 +2089,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         document_lay.addWidget(radiation_card)
         document_lay.addStretch(1)
 
-        self.workflow_tabs.addTab(inputs_scroll, "Sources")
-        self.workflow_tabs.addTab(document_scroll, "Document")
-        self.build_desk_shell(root_lay, run_scroll, output_scroll)
+        self.build_desk_shell(root_lay, inputs_scroll, document_scroll, run_scroll, output_scroll)
         self.setCentralWidget(root)
 
         self.console_window = ConsoleWindow(self, self.store)
@@ -2201,32 +2119,24 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             legacy = ("Sources", "Document", "Processing", "Plot style")
             index = self.store.get("desk_setup_tab", 0)
             tab_name = legacy[index] if isinstance(index, int) and 0 <= index < len(legacy) else "Sources"
-        if not self._select_tab(self.workflow_tabs, tab_name):
-            self._select_tab(self.workflow_tabs, "Document")
+        page = DeskPage.PROJECT_SOURCES if tab_name == "Sources" else DeskPage.PROJECT_DOCUMENT
         preset_tab = self.store.get("desk_preset_tab_name", self.store.get("desk_override_tab_name", "Processing"))
         if preset_tab == "Plot style":
             preset_tab = "Cartesian plots"
         self._select_tab(self.preset_editor, preset_tab)
         if self.store.get("desk_setup_section") == "Presets":
-            self.desk_pages.setCurrentIndex(DeskPage.PRESETS)
-        for tabs, key in (
-            (self.workflow_tabs, "desk_setup_tab_name"),
-            (self.preset_editor, "desk_preset_tab_name"),
-        ):
-            tabs.tabBar().setDrawBase(False)
-            tabs.currentChanged.connect(
-                lambda index, widget=tabs, store_key=key: self.store.set(store_key, widget.tabText(index))
-            )
-
-    def _select_workflow_tab(self, title: str) -> None:
-        if self._select_tab(self.workflow_tabs, title):
-            self._show_desk_page(DeskPage.PROJECT)
+            page = DeskPage.PRESETS
+        self.desk_pages.setCurrentIndex(page)
+        self.preset_editor.tabBar().setDrawBase(False)
+        self.preset_editor.currentChanged.connect(
+            lambda index: self.store.set("desk_preset_tab_name", self.preset_editor.tabText(index))
+        )
 
     def _show_inputs_tab(self) -> None:
-        self._select_workflow_tab("Sources")
+        self._show_desk_page(DeskPage.PROJECT_SOURCES)
 
     def _show_document_tab(self) -> None:
-        self._select_workflow_tab("Document")
+        self._show_desk_page(DeskPage.PROJECT_DOCUMENT)
 
     def _show_project_preset(self, tab: str) -> bool:
         self._show_desk_page(DeskPage.PRESETS)
@@ -2349,7 +2259,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._technical_sheet_override = ""
         self.adf_model.clear()
         self.project_combo.blockSignals(True)
-        self.project_combo.setCurrentIndex(0)
+        self.project_combo.setCurrentIndex(-1)
         self.project_combo.blockSignals(False)
         if clear_persisted_project:
             self.store.set("active_project", "")
@@ -2617,8 +2527,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
                 "card_body_spacing": 7,
                 "panel_gap": 10,
                 "button_gap": 6,
-                "inputs_main_min_width": 460,
-                "inputs_side_width": 360,
                 "processing_panel_min_card_width": 300,
                 "ranges_panel_min_card_width": 300,
                 "colors_panel_min_card_width": 420,
@@ -2647,8 +2555,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             "card_body_spacing": 10,
             "panel_gap": 14,
             "button_gap": 10,
-            "inputs_main_min_width": 520,
-            "inputs_side_width": 400,
             "processing_panel_min_card_width": 320,
             "ranges_panel_min_card_width": 320,
             "colors_panel_min_card_width": 430,
@@ -2693,12 +2599,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             panel.grid.setHorizontalSpacing(panel_gap)
             panel.grid.setVerticalSpacing(panel_gap)
             panel.refresh_layout(force=True)
-        self.inputs_panel.main_min_width = int(metrics["inputs_main_min_width"])
-        self.inputs_panel.side_width = int(metrics["inputs_side_width"])
-        self.inputs_panel.grid.setHorizontalSpacing(panel_gap)
-        self.inputs_panel.grid.setVerticalSpacing(panel_gap)
-        self.inputs_panel.refresh_layout(force=True)
-        self.desk_rail.setFixedWidth(184 if self._compact_layout else 218)
+        self.desk_rail.setFixedWidth(208 if self._compact_layout else 218)
         height = 190 if self._compact_layout else 245
         self.radiation_unselected.setMinimumHeight(height)
         self.radiation_selected.setMinimumHeight(height)
@@ -2788,9 +2689,9 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
                 QTableWidget { background: %(input_bg)s; border: 1px solid %(card_border)s; border-radius: 6px; outline: 0; }
                 QTableWidget::item { border-bottom: 1px solid %(card_border)s; padding: 3px 6px; }
                 QHeaderView::section { color: %(title_color)s; background: %(button_bg)s; border: none; padding: 6px; font-weight: 600; }
-                #workflowTabs QTabBar::tab, #presetEditor QTabBar::tab { background: transparent; border: 0; border-radius: 0; padding: 6px 12px; min-width: 0; }
-                #workflowTabs QTabBar::tab:selected, #presetEditor QTabBar::tab:selected { border-bottom: 2px solid %(primary_bg)s; color: %(title_color)s; }
-                #workflowTabs QTabBar::tab:hover, #presetEditor QTabBar::tab:hover { background: %(button_hover)s; }
+                #presetEditor QTabBar::tab { background: transparent; border: 0; border-radius: 0; padding: 6px 12px; min-width: 0; }
+                #presetEditor QTabBar::tab:selected { border-bottom: 2px solid %(primary_bg)s; color: %(title_color)s; }
+                #presetEditor QTabBar::tab:hover { background: %(button_hover)s; }
                 QScrollArea > QWidget > QWidget { background: %(window_bg)s; }
                 QScrollBar { background: %(input_bg)s; border: 0; }
                 QScrollBar:vertical { width: 10px; }
@@ -2957,7 +2858,13 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         cached = self._cache_get("radiation_frequency_headers")
         if cached is not None:
             return cached
-        return self._cache_set("radiation_frequency_headers", self._read_available_radiation_frequencies())
+        settings = self.current_preset_settings()
+        frequencies = [
+            frequency for frequency in self._read_available_radiation_frequencies()
+            if (settings.shared_fmin == 0 or frequency >= settings.shared_fmin)
+            and (settings.shared_fmax == 0 or frequency <= settings.shared_fmax)
+        ]
+        return self._cache_set("radiation_frequency_headers", frequencies)
 
     def _read_available_radiation_frequencies(self) -> list[float]:
         frequencies: set[float] = set()
@@ -3256,6 +3163,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         if not files:
             return False
         exists = all(self._cached_path_exists(path) for path in files)
+        if exists and stage_key == "plot":
+            exists = plot_manifest_matches_outputs(self.project_results_dir(), self.deduced_beam_output().stem, files)
         return bool(self._cache_set(cache_key, exists))
 
     def _ensure_run_state(self) -> None:
@@ -3324,7 +3233,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         if cached is not None:
             return bool(cached)
         if not self._stage_output_exists(stage_key):
-            return bool(self._cache_set(cache_key, False))
+            lost_plot_output = stage_key == "plot" and self._stage_state(stage_key).get("status") == "success"
+            return bool(self._cache_set(cache_key, lost_plot_output))
         stage_state = self._stage_state(stage_key)
         snapshot = stage_state.get("snapshot")
         if not isinstance(snapshot, dict) or not snapshot:
@@ -3665,9 +3575,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         has_project = bool(self.active_project_slug)
         is_running = self.studio_run_active()
         is_dirty = self.has_unsaved_project_changes()
-        self.workflow_tabs.setEnabled(not is_running)
+        for page in (DeskPage.PROJECT_SOURCES, DeskPage.PROJECT_DOCUMENT):
+            self.desk_pages.widget(page).setEnabled(not is_running)
         self.preset_section.setEnabled(not is_running)
-        self.project_combo.setEnabled(not is_running)
+        self.project_combo.setEnabled(not is_running and self.project_combo.count() > 0)
         self.project_save_button.setEnabled(has_project and is_dirty and not is_running)
         self.project_more_button.setEnabled(not is_running)
         self.project_rename_action.setEnabled(has_project)
@@ -3809,13 +3720,12 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         projects = self.project_store.list_projects()
         self.project_combo.blockSignals(True)
         self.project_combo.clear()
-        self.project_combo.addItem("Select a project", "")
         for project in projects:
             self.project_combo.addItem(project.name, project.slug)
         index = self.project_combo.findData(select_slug)
         if index < 0 and projects:
-            index = 1 if select_slug else 0
-        self.project_combo.setCurrentIndex(max(0, index))
+            index = 0
+        self.project_combo.setCurrentIndex(index)
         self.project_combo.blockSignals(False)
         previous = self._suppress_project_selection_prompt
         self._suppress_project_selection_prompt = not confirm_changes
@@ -3841,7 +3751,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             self._reverting_project_selection = True
             self.project_combo.blockSignals(True)
             restore_index = self.project_combo.findData(self.active_project_slug)
-            self.project_combo.setCurrentIndex(restore_index if restore_index >= 0 else 0)
+            self.project_combo.setCurrentIndex(restore_index)
             self.project_combo.blockSignals(False)
             self._reverting_project_selection = False
             return
@@ -3850,9 +3760,9 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             return
         try:
             self._apply_project(self.project_store.load_project(slug))
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             with QSignalBlocker(self.project_combo):
-                self.project_combo.setCurrentIndex(max(0, self.project_combo.findData(self.active_project_slug)))
+                self.project_combo.setCurrentIndex(self.project_combo.findData(self.active_project_slug))
             QMessageBox.warning(self, "Project Open Failed", str(exc))
 
     def _migrate_project_preset(self, project: ProjectRecord) -> None:
@@ -3966,7 +3876,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             QMessageBox.information(self, "Project Name Required", "Enter a project name.")
             return
         slug = sanitize_project_slug(name)
-        if self.project_combo.findData(slug) >= 0:
+        if self.project_combo.findData(slug) >= 0 or (self.project_store.projects_dir / slug).exists():
             QMessageBox.information(self, "Project Exists", f"A project named '{name}' already exists.")
             return
         preset = dialog.preset_name()
@@ -3994,7 +3904,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             self,
             name=self.active_project_name,
             title="Edit Project",
-            note_text="Update far-field and Touchstone files under Project → Sources, then save your changes.",
+            note_text="Update far-field and Touchstone files under Project Sources, then save your changes.",
         )
         if dialog.exec() != QDialog.Accepted:
             return
@@ -4004,7 +3914,9 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             return
         new_slug = sanitize_project_slug(name)
         current_slug = self.active_project_slug
-        if new_slug != current_slug and self.project_combo.findData(new_slug) >= 0:
+        if new_slug != current_slug and (
+            self.project_combo.findData(new_slug) >= 0 or (self.project_store.projects_dir / new_slug).exists()
+        ):
             QMessageBox.information(self, "Project Exists", f"A project named '{name}' already exists.")
             return
         project = self.current_project()

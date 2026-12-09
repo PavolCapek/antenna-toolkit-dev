@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pytest
 
+from datasheet.artifacts import build_asset_record, update_artifact_manifest
 from studio_dirty_state_base import *
+from studio_desk import DeskPage
 
 
 pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
@@ -76,6 +78,28 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertTrue(any("Technical Data" in message for message in messages))
         self.assertTrue(any("frequency window" in message for message in messages))
         self.assertGreaterEqual(len(messages), 4)
+
+    def test_touchstone_only_extract_uses_one_sided_frequency_window(self) -> None:
+        source = Path(self.temp_dir.name) / "sample.s1p"
+        source.write_text("# GHz S RI R 50\n5.5 0.1 0\n", encoding="utf-8")
+        self.window._set_touchstone(str(source))
+        self.assign_preset(shared_fmax=6.0)
+        self.assertEqual(self.window._run_preflight_messages(["extract"]), [])
+        self.assertTrue(self.window.project_run_extract_action.isEnabled())
+        with mock.patch.object(self.window, "_enqueue_stage") as enqueue:
+            self.window.run_extract()
+        command = enqueue.call_args.args[1]
+        self.assertEqual(command[command.index("--touchstone-fmax") + 1], "6.0")
+        self.assertNotIn("--touchstone-fmin", command)
+        self.assertNotIn("--beam-workbook", command)
+
+    def test_frequency_window_filters_saved_radiation_selection_for_export_only(self) -> None:
+        self.window._set_radiation_frequency_selection([4.9, 6.0])
+        self.assign_preset(shared_fmin=5.0)
+        with mock.patch.object(self.window, "_read_available_radiation_frequencies", return_value=[4.9, 6.0]):
+            self.assertEqual(self.window._available_radiation_frequencies(), [6.0])
+            self.assertEqual(self.window.radiation_frequencies_arg(), "6")
+        self.assertEqual(self.window._project_radiation_frequencies, [4.9, 6.0])
 
     def test_validate_project_shows_dry_run_report(self) -> None:
         with mock.patch("antenna_toolkit_studio.QMessageBox.information") as info:
@@ -231,8 +255,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
             path = project_dir / f"{stem}-{suffix}.svg"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("<svg />", encoding="utf-8")
-        artifact_manifest = project_dir / f"{stem}-artifacts.json"
-        artifact_manifest.write_text("{}", encoding="utf-8")
+        update_artifact_manifest(project_dir, stem, gain=build_asset_record(project_dir / f"{stem}-gain.svg"))
 
         legacy_snapshot = dict(self.window._current_stage_snapshot("plot"))
         legacy_snapshot.pop("tool_versions", None)
@@ -270,6 +293,9 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         for path in self.window._stage_output_files("plot"):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("<svg />", encoding="utf-8")
+        project_dir = self.window.project_results_dir()
+        stem = self.window.deduced_beam_output().stem
+        update_artifact_manifest(project_dir, stem, gain=build_asset_record(project_dir / f"{stem}-gain.svg"))
 
         plot_args = [qt_module.SCRIPT_PLOT]
         self.window.on_proc_step_started(plot_args, "plot.py")
@@ -323,12 +349,12 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertEqual(self.window.project_run_compliance_action.text(), "Compliance only")
 
     def test_generate_banner_offers_to_open_sources(self) -> None:
-        self.window._show_desk_page(1)
+        self.window._show_desk_page(DeskPage.GENERATE)
         self.assertIn("Add far-field files", self.window.desk_run_detail.text())
         self.assertEqual(self.window.desk_run_action.text(), "Fix input")
         self.window.desk_run_action.click()
-        self.assertEqual(self.window.desk_pages.currentIndex(), 0)
-        self.assertEqual(self.window.workflow_tabs.tabText(self.window.workflow_tabs.currentIndex()), "Sources")
+        self.assertEqual(self.window.desk_pages.currentIndex(), DeskPage.PROJECT_SOURCES)
+        self.assertTrue(self.window.desk_pages.currentWidget().isAncestorOf(self.window.desk_sources))
 
     def test_run_readiness_shares_full_and_stage_preflight_blockers(self) -> None:
         root = Path(self.temp_dir.name)

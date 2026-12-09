@@ -105,9 +105,15 @@ class ProjectRecord:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "ProjectRecord":
+        if not isinstance(payload, dict):
+            raise ValueError("Project record must be a JSON object.")
         name = str(payload.get("name", "")).strip()
         slug = sanitize_project_slug(str(payload.get("slug", name)))
-        schema_version = int(payload.get("schema_version", 1) or 1)
+        raw_version = payload.get("schema_version")
+        try:
+            schema_version = 1 if raw_version in (None, "") else int(raw_version)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Project schema version must be an integer.") from exc
         ffs_items = _normalize_ffs_items(payload.get("ffs_items", []))
         if not ffs_items:
             ffs_items = _normalize_ffs_items(payload.get("ffs_files", []))
@@ -246,11 +252,9 @@ class ProjectStore:
             if not project_file.exists():
                 continue
             try:
-                payload = json.loads(project_file.read_text(encoding="utf-8"))
-            except Exception:
+                projects.append(self.load_project(directory.name))
+            except (OSError, ValueError, OverflowError, RecursionError):
                 logger.warning("Could not read project file: %s", project_file, exc_info=True)
-                continue
-            projects.append(ProjectRecord.from_dict(payload))
         return sorted(projects, key=lambda item: (item.name.lower(), item.slug.lower()))
 
     def load_project(self, slug: str) -> ProjectRecord:
@@ -289,6 +293,8 @@ class ProjectStore:
         suffix = 2
         excluded = exclude_slug.lower()
         existing = {project.slug.lower() for project in self.list_projects() if project.slug.lower() != excluded}
+        if self.projects_dir.is_dir():
+            existing.update(path.name.lower() for path in self.projects_dir.iterdir() if path.name.lower() != excluded)
         while slug.lower() in existing:
             slug = f"{base_slug}_{suffix}"
             suffix += 1
@@ -297,6 +303,7 @@ class ProjectStore:
     def duplicate_project(self, source_slug: str, new_name: str) -> ProjectRecord:
         source = self.load_project(source_slug)
         new_slug = self.unique_slug(new_name)
+        frequencies = source.radiation_pattern_frequencies_ghz
         duplicate = ProjectRecord(
             name=new_name,
             slug=new_slug,
@@ -308,7 +315,7 @@ class ProjectStore:
             settings=dict(source.settings),
             presets={str(key): dict(value) for key, value in source.presets.items()},
             active_preset=source.active_preset,
-            radiation_pattern_frequencies_ghz=list(source.radiation_pattern_frequencies_ghz or []),
+            radiation_pattern_frequencies_ghz=frequencies.copy() if frequencies is not None else None,
             run_state={},
         )
         source_dir = source.project_dir(self.root)

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 import pytest
 
+from datasheet.artifacts import build_asset_record, load_artifact_manifest, update_artifact_manifest
 from pipeline.stages import (
+    plot_manifest_matches_outputs,
     stage_generated_directories,
     stage_is_applicable,
     stage_output_files,
@@ -91,6 +94,43 @@ class StudioPipelineTests(unittest.TestCase):
         self.assertIn("Demo-artifacts.json", names)
         self.assertIn("Demo-beamwidth-e-plane-h.svg", names)
         self.assertIn("x.svg", names)
+
+    def test_plot_manifest_validates_recorded_assets_and_leaves_vswr_to_its_own_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            polar = root / "polar_single" / "polar.svg"
+            legend = polar.with_stem("polar-legend")
+            polar.parent.mkdir()
+            polar.touch()
+            legend.touch()
+            manifest = update_artifact_manifest(
+                root, "Demo",
+                polar_single=[build_asset_record(polar, legend_path=legend)],
+                vswr=build_asset_record(root / "absent-vswr.svg"),
+            )
+
+            self.assertTrue(plot_manifest_matches_outputs(root, "Demo", [polar, legend]))
+            self.assertFalse(plot_manifest_matches_outputs(root, "Demo", [legend]))
+            self.assertFalse(plot_manifest_matches_outputs(root, "Demo", [polar]))
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+            payload["charts"]["polar_single"] = 42
+            manifest.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertFalse(plot_manifest_matches_outputs(root, "Demo", [polar, legend]))
+            update_artifact_manifest(root, "Demo", polar_single=[build_asset_record(polar, legend_path=legend)])
+            self.assertTrue(plot_manifest_matches_outputs(root, "Demo", [polar, legend]))
+            self.assertEqual(load_artifact_manifest(manifest)["charts"]["vswr"], payload["charts"]["vswr"])
+
+            manifest.write_text("invalid JSON", encoding="utf-8")
+            self.assertFalse(plot_manifest_matches_outputs(root, "Demo", [polar, legend]))
+
+    def test_one_sided_settings_invalidate_only_older_affected_stage_snapshots(self) -> None:
+        for stage in ("extract", "plot", "vswr", "datasheet"):
+            for lower, upper in ((4.8, 0), (0, 6.0), (0, 0), (4.8, 6.0)):
+                with self.subTest(stage=stage, lower=lower, upper=upper):
+                    settings = {"shared_fmin": lower, "shared_fmax": upper}
+                    snapshot = stage_settings_snapshot(stage, settings)
+                    self.assertEqual(snapshot.get("single_frequency_bound_applied", False), bool(lower) != bool(upper))
+                    self.assertEqual(stage_settings_snapshot("beam", settings), {})
 
     def test_stage_generated_directories_and_applicability(self) -> None:
         project_dir = Path("project")

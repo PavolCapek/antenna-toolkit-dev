@@ -24,6 +24,34 @@ class ProjectStoreTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
+    def test_list_projects_skips_invalid_records(self) -> None:
+        self.store.save_project(ProjectRecord(name="Valid", slug="valid"))
+        for slug, payload in (("bad_schema", {"schema_version": "broken"}), ("bad_root", ["project"])):
+            path = self.store.projects_dir / slug / PROJECT_FILE_NAME
+            path.parent.mkdir()
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with self.assertLogs("project_store", level="WARNING") as logs:
+            self.assertEqual([project.slug for project in self.store.list_projects()], ["valid"])
+            self.assertEqual(self.store.unique_slug("bad_schema"), "bad_schema_2")
+
+        self.assertIn("bad_schema", "\n".join(logs.output))
+        self.assertIn("bad_root", "\n".join(logs.output))
+        with self.assertRaisesRegex(ValueError, "schema version must be an integer"):
+            self.store.load_project("bad_schema")
+        with self.assertRaisesRegex(ValueError, "must be a JSON object"):
+            self.store.load_project("bad_root")
+
+    def test_duplicate_preserves_automatic_empty_and_explicit_radiation_selections(self) -> None:
+        for frequencies in (None, [], [5.0, 6.0]):
+            with self.subTest(frequencies=frequencies):
+                original = ProjectRecord(name="Original", slug="original", radiation_pattern_frequencies_ghz=frequencies)
+                self.store.save_project(original)
+                duplicate = self.store.duplicate_project(original.slug, "Copy")
+
+                self.assertEqual(duplicate.radiation_pattern_frequencies_ghz, frequencies)
+                self.assertEqual(self.store.load_project(duplicate.slug).radiation_pattern_frequencies_ghz, frequencies)
+
     def test_migrates_legacy_project_payload(self) -> None:
         payload = {
             "name": "Legacy Dish",

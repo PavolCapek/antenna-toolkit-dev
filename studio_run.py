@@ -7,7 +7,14 @@ from PySide6.QtCore import QCoreApplication, QObject, QRunnable, Qt, QThreadPool
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QMessageBox
 
-from pipeline.commands import build_beam_command, build_compliance_command, build_datasheet_command, build_plot_command, build_vswr_command
+from pipeline.commands import (
+    append_shared_frequency_window,
+    build_beam_command,
+    build_compliance_command,
+    build_datasheet_command,
+    build_plot_command,
+    build_vswr_command,
+)
 from pipeline.preflight import PreflightIssue, collect_preflight_issues
 from pipeline.run_context import RunContext
 from project_store import utc_now_iso
@@ -349,7 +356,7 @@ class StudioRunMixin:
             technical_data_display=display_workspace_path(technical_data) if technical_data else "",
             template_exists=self._cached_path_exists(template_path),
             template_display=display_workspace_path(template_path),
-            frequency_window_valid=settings.shared_fmin <= 0 or settings.shared_fmax > settings.shared_fmin,
+            frequency_window_valid=settings.shared_frequency_window_valid,
             compliance_frequency_window_valid=(
                 settings.compliance_fmin <= 0
                 or settings.compliance_fmax <= 0
@@ -764,8 +771,7 @@ class StudioRunMixin:
         if not self.active_project_slug:
             return None
         settings = self.current_preset_settings()
-        fmin, fmax = settings.shared_fmin, settings.shared_fmax
-        if fmin > 0 and fmax <= fmin:
+        if not settings.shared_frequency_window_valid:
             return None
         ffs = [path for path in self.selected_ffs() if Path(path).exists()]
         s2p = self.selected_s2p()
@@ -783,9 +789,10 @@ class StudioRunMixin:
             args += ["--beam-workbook", str(self.deduced_beam_output())]
         if s2p:
             args += ["--touchstone", s2p]
-        if fmin > 0:
-            args += ["--ffs-fmin", str(fmin), "--ffs-fmax", str(fmax)]
-            args += ["--touchstone-fmin", str(fmin), "--touchstone-fmax", str(fmax)]
+        if ffs:
+            append_shared_frequency_window(args, settings, prefix="ffs-")
+        if s2p:
+            append_shared_frequency_window(args, settings, prefix="touchstone-")
         return args
 
     def run_extract(self):

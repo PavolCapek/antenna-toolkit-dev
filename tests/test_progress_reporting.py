@@ -182,7 +182,6 @@ class ProgressReportingTests(unittest.TestCase):
             def save(self, output, **_kwargs) -> None:
                 Path(output).write_bytes(b"pdf")
 
-        slot = mock.Mock(erase_rect=(0, 0, 1, 1), font_name="helv", origin=(0, 0), color=(0, 0, 0))
 
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -196,7 +195,12 @@ class ProgressReportingTests(unittest.TestCase):
                 artifact_manifest={},
             )
             context = SimpleNamespace(model=model, adapter=None)
-            slots = {label: slot for label in datasheet_pdf.FIELD_LABELS}
+            slots = {
+                label: datasheet_pdf.ReplacementSlot(
+                    label, datasheet_pdf.fitz.Rect(0, 0, 1, 1), (0, 0), 200.0, "helv", 7.0, (0, 0, 0),
+                )
+                for label in datasheet_pdf.FIELD_LABELS
+            }
             with (
                 mock.patch.object(datasheet_pdf, "build_render_context", return_value=context),
                 mock.patch.object(datasheet_pdf.fitz, "open", return_value=FakeDoc()),

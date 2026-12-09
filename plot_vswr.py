@@ -255,7 +255,7 @@ def build_windowed_vswr_series(
     data_max = float(np.nanmax(freqs_hz))
     plot_min = float(fmin_hz) if fmin_hz is not None else data_min
     plot_max = float(fmax_hz) if fmax_hz is not None else data_max
-    if plot_max <= plot_min:
+    if fmin_hz is not None and fmax_hz is not None and plot_max <= plot_min:
         raise SystemExit("The selected frequency window is invalid: fmax must be greater than fmin.")
 
     overlap_min = max(plot_min, data_min)

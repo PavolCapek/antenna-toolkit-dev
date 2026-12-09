@@ -72,9 +72,11 @@ def _append_if_nonzero(args: list[str], option: str, value: float) -> None:
         args.extend([option, f"{value}"])
 
 
-def _append_frequency_window(args: list[str], settings: PresetSettings) -> None:
-    if settings.shared_fmin > 0 and settings.shared_fmax > settings.shared_fmin:
-        args.extend(["--fmin", f"{settings.shared_fmin}", "--fmax", f"{settings.shared_fmax}"])
+def append_shared_frequency_window(args: list[str], settings: PresetSettings, *, prefix: str = "") -> None:
+    if not settings.shared_frequency_window_valid:
+        raise ValueError("Set a valid shared frequency window or clear it.")
+    _append_if_nonzero(args, f"--{prefix}fmin", settings.shared_fmin)
+    _append_if_nonzero(args, f"--{prefix}fmax", settings.shared_fmax)
 
 
 def _radiation_frequencies_arg(value: str | Sequence[float] | None) -> str:
@@ -239,7 +241,7 @@ def build_plot_command(
     _append_if_nonzero(args, "--beam-eff-y-step", settings.beam_eff_y_step)
     if settings.shared_xlog:
         args.append("--x-log")
-    _append_frequency_window(args, settings)
+    append_shared_frequency_window(args, settings)
     return args
 
 
@@ -295,5 +297,5 @@ def build_vswr_command(
     _append_if_text(args, "--legend-labels", settings.vswr_legend_labels)
     if settings.shared_xlog:
         args.append("--x-log")
-    _append_frequency_window(args, settings)
+    append_shared_frequency_window(args, settings)
     return args

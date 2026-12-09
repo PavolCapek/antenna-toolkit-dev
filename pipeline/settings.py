@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -112,6 +113,15 @@ class PresetSettings:
     rings: str = "0,-7.5,-15,-22.5,-30"
     angle: int = 30
     clip: float = -30.0
+
+    @property
+    def shared_frequency_window_valid(self) -> bool:
+        lower, upper = self.shared_fmin, self.shared_fmax
+        return (
+            math.isfinite(lower) and math.isfinite(upper)
+            and lower >= 0 and upper >= 0
+            and (lower == 0 or upper == 0 or lower < upper)
+        )
 
     @classmethod
     def from_mapping(cls, values: dict[str, Any] | None) -> "PresetSettings":

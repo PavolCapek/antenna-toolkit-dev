@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from datasheet.artifacts import artifact_manifest_path
+from datasheet.artifacts import artifact_manifest_path, load_artifact_manifest
 from pipeline.versions import stage_versions
 
 RADIATION_PATTERN_FILES_DIR = "radiaiton pattern files"
@@ -100,7 +100,14 @@ STAGE_SETTING_KEYS: dict[str, tuple[str, ...]] = {
 
 
 def stage_settings_snapshot(stage_key: str, values: dict[str, Any]) -> dict[str, Any]:
-    return {key: values[key] for key in STAGE_SETTING_KEYS.get(stage_key, ()) if key in values}
+    snapshot = {key: values[key] for key in STAGE_SETTING_KEYS.get(stage_key, ()) if key in values}
+    lower, upper = snapshot.get("shared_fmin", 0), snapshot.get("shared_fmax", 0)
+    if isinstance(lower, (int, float)) and isinstance(upper, (int, float)) and (
+        (lower > 0 and upper == 0) or (upper > 0 and lower == 0)
+    ):
+        # Older Studio builds recorded these settings without passing the bound to the CLI.
+        snapshot["single_frequency_bound_applied"] = True
+    return snapshot
 
 
 def stage_tool_versions(
@@ -182,6 +189,31 @@ def stage_generated_directories(stage_key: str, *, project_dir: Path) -> list[Pa
     if stage_key == "plot":
         return [project_dir / "polar_combined", project_dir / "polar_single"]
     return []
+
+
+def plot_manifest_matches_outputs(project_dir: Path, bookstem: str, published_files: list[Path]) -> bool:
+    """Check that the manifest's plot and legend files belong to this set of outputs."""
+    try:
+        charts = load_artifact_manifest(artifact_manifest_path(project_dir, bookstem))["charts"]
+    except (OSError, TypeError, ValueError):
+        return False
+
+    published = set(published_files)
+    has_plot = False
+    for kind, entries in charts.items():
+        if kind == "vswr" or entries is None:
+            continue
+        for record in entries if isinstance(entries, list) else (entries,):
+            if not isinstance(record, dict):
+                return False
+            svg = record.get("svg")
+            legend = record.get("legend_svg") or record.get("legend")
+            if not isinstance(svg, str) or Path(svg) not in published:
+                return False
+            if legend and (not isinstance(legend, str) or Path(legend) not in published):
+                return False
+            has_plot = True
+    return has_plot
 
 
 def stage_is_applicable(

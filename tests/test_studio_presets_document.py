@@ -50,10 +50,9 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         self.assertEqual(self.window.current_preset_settings().smooth, 14)
 
     def test_project_has_only_project_fields(self) -> None:
-        tabs = self.window.workflow_tabs
-        self.assertEqual([tabs.tabText(index) for index in range(tabs.count())], ["Sources", "Document"])
-        self.assertTrue(tabs.widget(1).isAncestorOf(self.window.adf_model))
-        self.assertTrue(tabs.widget(1).isAncestorOf(self.window.technical_sheet_combo))
+        document = self.window.desk_pages.widget(DeskPage.PROJECT_DOCUMENT)
+        self.assertTrue(document.isAncestorOf(self.window.adf_model))
+        self.assertTrue(document.isAncestorOf(self.window.technical_sheet_combo))
         editor = self.window.preset_editor
         pdf_settings = next(editor.widget(i) for i in range(editor.count()) if editor.tabText(i) == "PDF settings")
         self.assertTrue(pdf_settings.isAncestorOf(editor.pdf_metadata_author))
@@ -124,7 +123,7 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
 
     def test_shared_presets_can_be_selected_without_a_project(self) -> None:
         self._select_preset("Preset A", {"smooth": 11})
-        self.window.project_combo.setCurrentIndex(0)
+        self.window.project_combo.setCurrentIndex(-1)
         self.window.preset_combo.setCurrentIndex(self.window.preset_combo.findData("Preset A"))
         self.assertEqual(self.window.current_preset_name(), "Preset A")
         self.assertFalse(self.window.preset_apply_button.isEnabled())
@@ -142,7 +141,7 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         editor.beam_smooth.setValue(15)
 
         self.window.desk_nav.button(DeskPage.PRESETS).click()
-        self.window._select_workflow_tab("Document")
+        self.window._show_document_tab()
         self.window.desk_nav.button(DeskPage.PRESETS).click()
         self.assertEqual(editor.beam_smooth.value(), 15)
         self.assertFalse(self.window.has_unsaved_project_changes())

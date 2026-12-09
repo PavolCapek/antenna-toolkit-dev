@@ -11,6 +11,25 @@ from pipeline.settings import PresetSettings
 
 
 class PipelineCommandTests(unittest.TestCase):
+    def test_plot_and_vswr_commands_use_each_shared_frequency_bound(self) -> None:
+        for lower, upper in ((0, 0), (5.0, 0), (0, 6.0), (5.0, 6.0)):
+            with self.subTest(lower=lower, upper=upper):
+                settings = PresetSettings(shared_fmin=lower, shared_fmax=upper)
+                plot = build_plot_command(
+                    python_executable="python", script_path="plot.py", input_workbook="beam.xlsx",
+                    out_dir="out", settings=settings,
+                )
+                vswr = build_vswr_command(
+                    python_executable="python", script_path="plot_vswr.py", touchstone_path="source.s1p",
+                    output_path="vswr.svg", settings=settings,
+                )
+                for args in (plot, vswr):
+                    for option, value in (("--fmin", lower), ("--fmax", upper)):
+                        if value:
+                            self.assertEqual(args[args.index(option) + 1], str(value))
+                        else:
+                            self.assertNotIn(option, args)
+
     def test_preset_settings_normalize_legacy_plot_keys(self) -> None:
         settings = PresetSettings.from_mapping(
             {

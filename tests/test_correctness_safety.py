@@ -17,7 +17,7 @@ import plot as plot_module
 from beamwidth_xlsx import FFSParseError, build_input_output_map, read_ffs_broadband
 from extract_data_xlsx import beam_workbook_is_fresh, filter_rows_by_range
 from pipeline.atomic import AtomicPublishError, StageWorkspace
-from plot_vswr import TouchstoneParseError, read_touchstone
+from plot_vswr import TouchstoneParseError, build_windowed_vswr_series, read_touchstone
 from project_store import ProjectStore
 from studio_support import Proc
 from workbook_metadata import build_workbook_manifest, write_workbook_manifest
@@ -43,6 +43,13 @@ def test_frequency_filter_keeps_inclusive_boundaries() -> None:
     assert used_min == 5.0
     assert used_max == 7.0
 
+
+@pytest.mark.parametrize("lower,upper,expected", [(5e9, None, 5.0), (None, 4e9, 4.0)])
+def test_vswr_one_sided_window_keeps_an_exact_endpoint(lower, upper, expected) -> None:
+    frequencies, _, _, _ = build_windowed_vswr_series(
+        np.array([4e9, 5e9]), [np.array([0.1, 0.2], dtype=complex)], lower, upper,
+    )
+    assert frequencies.tolist() == [expected]
 
 def test_plot_frequency_window_never_falls_back_to_all_samples() -> None:
     frequencies = np.asarray([5.0, 6.0, 7.0])

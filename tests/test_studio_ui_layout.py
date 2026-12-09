@@ -57,7 +57,8 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.assertEqual(self.window.store.get("desk_preset_tab_name"), "PDF settings")
 
         self.window._focus_desk_issue("invalid_technical_data_sheet")
-        document = self.window.workflow_tabs.currentWidget()
+        document = self.window.desk_pages.currentWidget()
+        self.assertEqual(self.window.desk_pages.currentIndex(), DeskPage.PROJECT_DOCUMENT)
         self.assertTrue(document.isAncestorOf(self.window.technical_sheet_combo))
         self.assertNotIn("Datasheet output", [label.text() for label in document.findChildren(QLabel)])
 
@@ -76,8 +77,9 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         try:
             self.assertEqual(reopened.desk_pages.currentIndex(), DeskPage.PRESETS)
             self.assertTrue(reopened.desk_nav.button(DeskPage.PRESETS).isChecked())
-            reopened.desk_nav.button(DeskPage.PROJECT).click()
-            self.assertEqual(reopened.workflow_tabs.currentIndex(), 1)
+            reopened.desk_nav.button(DeskPage.PROJECT_DOCUMENT).click()
+            self.assertEqual(reopened.desk_pages.currentIndex(), DeskPage.PROJECT_DOCUMENT)
+            self.assertEqual(reopened.store.get("desk_setup_tab_name"), "Document")
             self.assertEqual(reopened.preset_editor.tabText(reopened.preset_editor.currentIndex()), "Cartesian plots")
             self.assertEqual(reopened.store.get("desk_setup_section"), "Project")
             reopened.desk_nav.button(DeskPage.PRESETS).click()
@@ -166,21 +168,60 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
             self.assertEqual([combo.itemData(i) for i in range(combo.count() - 1)], expected_colors)
             self.assertTrue(all(not combo.itemIcon(i).isNull() for i in range(combo.count())))
 
-    def test_generation_desk_navigation_opens_four_sidebar_pages(self) -> None:
+    def test_generation_desk_navigation_opens_five_sidebar_pages(self) -> None:
         self.window._compact_layout = False
         self.window._apply_layout_metrics()
 
         self.assertEqual(self.window.desk_rail.width(), 218)
         self.assertEqual(
             [button.text() for button in self.window.desk_nav.buttons()],
-            ["Project", "Presets", "Generate", "Output files"],
+            ["Project Sources", "Project Document", "Presets", "Generate", "Output files"],
         )
         for page in DeskPage:
             button = self.window.desk_nav.button(page)
             button.click()
             self.assertTrue(button.isChecked())
             self.assertEqual(self.window.desk_pages.currentIndex(), page)
-        self.assertTrue(self.window.desk_pages.currentWidget().isAncestorOf(self.window.preset_editor))
+        self.assertTrue(self.window.desk_pages.widget(DeskPage.PROJECT_SOURCES).isAncestorOf(self.window.desk_sources))
+        self.assertTrue(self.window.desk_pages.widget(DeskPage.PROJECT_DOCUMENT).isAncestorOf(self.window.adf_model))
+        self.assertTrue(self.window.desk_pages.widget(DeskPage.PRESETS).isAncestorOf(self.window.preset_editor))
+
+    def test_project_picker_contains_projects_and_keeps_new_project_button_visible(self) -> None:
+        window = self.window
+        window.show()
+        self.assertEqual([window.project_combo.itemText(i) for i in range(window.project_combo.count())], [self.project.name])
+        self.assertEqual(window.desk_new_project.text(), "New Project")
+        for page in DeskPage:
+            window.desk_nav.button(page).click()
+            self.assertTrue(window.desk_new_project.isVisible())
+        self.assertGreater(window.desk_new_project.y(), window.project_combo.y())
+
+        with mock.patch.object(window.project_store, "list_projects", return_value=[]):
+            window.refresh_project_list()
+        self.assertEqual(window.project_combo.count(), 0)
+        self.assertEqual(window.project_combo.currentIndex(), -1)
+        self.assertTrue(window.desk_new_project.isVisible())
+        with mock.patch.object(studio_module, "ProjectDialog") as project_dialog:
+            dialog = project_dialog.return_value
+            dialog.exec.return_value = QDialog.Accepted
+            dialog.project_name.return_value = "New antenna"
+            dialog.preset_name.return_value = ""
+            window.desk_new_project.click()
+        self.assertEqual(window.active_project_name, "New antenna")
+        self.assertEqual(window.desk_pages.currentIndex(), DeskPage.PROJECT_SOURCES)
+
+    def test_outputs_table_grows_with_window_and_owns_folder_action(self) -> None:
+        window = self.window
+        window.show()
+        window.desk_nav.button(DeskPage.OUTPUTS).click()
+        self.assertTrue(window.desk_other_files.isAncestorOf(window.desk_open_folder))
+        heights = []
+        for height in (620, 840):
+            window.resize(1150, height)
+            self.app.processEvents()
+            self.assertTrue(window.desk_open_folder.isVisible())
+            heights.append(window.desk_file_grid.height())
+        self.assertGreaterEqual(heights[1] - heights[0], 200)
 
     def test_configuration_changes_debounce_refresh_work(self) -> None:
         with mock.patch.object(self.window, "refresh_derived_paths") as refresh:
@@ -242,8 +283,13 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.assertGreaterEqual(QApplication.font().pointSizeF(), 10.0)
 
     def test_generate_keeps_one_build_table_and_console_across_layouts(self) -> None:
-        self.window._show_desk_page(1)
-        for widths, compact, rail in (((1200, 1300), True, 184), ((1440, 1600), False, 218)):
+        self.window._show_desk_page(DeskPage.GENERATE)
+        generate = self.window.desk_pages.currentWidget()
+        self.assertTrue(generate.isAncestorOf(self.window.desk_readiness))
+        self.assertTrue(generate.isAncestorOf(self.window.desk_source_checks[0]))
+        self.assertEqual(self.window.desk_readiness.findChild(QLabel, "deskSection").text(), "Readiness")
+        self.assertNotIn("Output", [label.text() for label in generate.findChildren(QLabel)])
+        for widths, compact, rail in (((1200, 1300), True, 208), ((1440, 1600), False, 218)):
             with (
                 mock.patch.object(self.window, "_screen_available_height", return_value=widths[0]),
                 mock.patch.object(self.window, "_available_window_width", return_value=widths[1]),

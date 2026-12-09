@@ -89,24 +89,23 @@ def load_artifact_manifest(path: str | Path, *, bookstem: str | None = None) -> 
         return _empty_manifest(bookstem or manifest_path.stem.replace(ARTIFACT_MANIFEST_SUFFIX, ""))
     if not isinstance(payload, dict):
         return _empty_manifest(bookstem or manifest_path.stem.replace(ARTIFACT_MANIFEST_SUFFIX, ""))
+    resolved_bookstem = str(payload.get("bookstem") or bookstem or "")
     charts = payload.get("charts")
-    if not isinstance(charts, dict):
-        payload["charts"] = _empty_manifest(str(payload.get("bookstem") or bookstem or "")).get("charts", {})
-    else:
-        payload["charts"] = {
-            "gain": charts.get("gain"),
-            "beamwidth": charts.get("beamwidth"),
-            "beam_efficiency": charts.get("beam_efficiency"),
-            "vswr": charts.get("vswr"),
-            "beamwidth_planes": list(charts.get("beamwidth_planes") or []),
-            "polar_combined": list(charts.get("polar_combined") or []),
-            "polar_combined_planes": list(charts.get("polar_combined_planes") or []),
-            "polar_single": list(charts.get("polar_single") or []),
-            "polar_planes": list(charts.get("polar_planes") or []),
-        }
+    normalized_charts = _empty_manifest(resolved_bookstem)["charts"]
+    if isinstance(charts, dict):
+        invalid_plot_lists = any(
+            charts.get(key) is not None and not isinstance(charts[key], list)
+            for key, default in normalized_charts.items()
+            if isinstance(default, list)
+        )
+        if invalid_plot_lists:
+            # Plots republishes its chart families together. VSWR has its own publisher.
+            normalized_charts["vswr"] = charts.get("vswr")
+        else:
+            normalized_charts.update({key: charts[key] for key in normalized_charts if charts.get(key) is not None})
     payload["schema_version"] = ARTIFACT_MANIFEST_SCHEMA_VERSION
-    payload["bookstem"] = str(payload.get("bookstem") or bookstem or "")
-    payload["charts"] = _repair_missing_staging_paths(payload["charts"], manifest_path.resolve().parent)
+    payload["bookstem"] = resolved_bookstem
+    payload["charts"] = _repair_missing_staging_paths(normalized_charts, manifest_path.resolve().parent)
     return payload
 
 

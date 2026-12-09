@@ -10,7 +10,9 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
+from datasheet.artifacts import build_asset_record, update_artifact_manifest
 from studio_dirty_state_base import StudioDirtyStateBase
+from studio_desk import DeskPage
 from studio_run import DATASHEET_STAGES
 from studio_runtime import GoogleSheetDownloadError
 
@@ -57,7 +59,7 @@ class GenerationDeskTests(StudioDirtyStateBase):
         assert window.desk_source_checks[2].text() == "Technical data omitted"
 
         with mock.patch.object(window, "_enqueue_stage_batch") as enqueue:
-            window._show_desk_page(1)
+            window._show_desk_page(DeskPage.GENERATE)
             assert window.desk_run_action.text() == "Generate PDF"
             window.desk_run_action.click()
         commands = dict(enqueue.call_args.args[0])
@@ -79,10 +81,41 @@ class GenerationDeskTests(StudioDirtyStateBase):
             mock.patch.object(self.window, "prepare_technical_data_workbook", return_value=str(workbook)),
             mock.patch.object(self.window, "_enqueue_stage_batch") as enqueue,
         ):
-            self.window._show_desk_page(1)
+            self.window._show_desk_page(DeskPage.GENERATE)
             assert self.window.desk_run_action.text() == "Retry failed step"
             self.window.desk_run_action.click()
 
+        assert [key for key, _args in enqueue.call_args.args[0]] == ["plot", "datasheet"]
+
+    def test_missing_manifest_plot_is_rebuilt_before_pdf_retry(self) -> None:
+        self.configure_sources()
+        window = self.window
+        project_dir = window.project_results_dir()
+        stem = window.deduced_beam_output().stem
+        for key in DATASHEET_STAGES:
+            for path in window._stage_output_files(key):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+        polar = project_dir / "polar_single" / "azimuth" / f"{stem}-polar-azimuth-5.500-GHz.svg"
+        polar.parent.mkdir(parents=True)
+        polar.touch()
+        update_artifact_manifest(
+            project_dir, stem,
+            gain=build_asset_record(project_dir / f"{stem}-gain.svg"),
+            polar_single=[build_asset_record(polar, plane="azimuth", frequency_ghz=5.5)],
+        )
+        for key in DATASHEET_STAGES:
+            window._stage_state(key).update(status="success", snapshot=window._current_stage_snapshot(key))
+        window.refresh_derived_paths()
+        assert window.datasheet_build_plan() == {}
+
+        polar.unlink()
+        window.refresh_derived_paths()
+        assert list(window.datasheet_build_plan()) == ["plot", "datasheet"]
+        assert window._needed_rerun_stage_keys() == ["plot", "datasheet"]
+        assert window.desk_review_button.isEnabled()
+        with mock.patch.object(window, "_enqueue_stage_batch") as enqueue:
+            window.run_desk_datasheet()
         assert [key for key, _args in enqueue.call_args.args[0]] == ["plot", "datasheet"]
 
     def test_manual_compliance_appears_in_the_single_build_table(self) -> None:
@@ -139,7 +172,7 @@ class GenerationDeskTests(StudioDirtyStateBase):
             document.set_toc([[1, "Specifications", 1], [1, "VSWR", 2]])
             document.save(target)
         self.window.review_desk_pdf()
-        assert self.window.desk_pages.currentIndex() == 2
+        assert self.window.desk_pages.currentIndex() == DeskPage.OUTPUTS
         viewer = self.window.desk_pdf
         assert viewer.pages.count() == 2
         assert viewer.pages.item(1).text() == "VSWR"
