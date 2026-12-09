@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from studio_dirty_state_base import *
+from studio_desk import DeskPage
 
 
 pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
@@ -276,9 +277,9 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         editor = self.window.preset_editor
         editor.beam_smooth.setValue(15)
 
-        self.window.setup_sections.setCurrentIndex(1)
+        self.window.desk_nav.button(DeskPage.PRESETS).click()
         self.window._select_workflow_tab("Document")
-        self.window.setup_sections.setCurrentIndex(1)
+        self.window.desk_nav.button(DeskPage.PRESETS).click()
         self.assertEqual(editor.beam_smooth.value(), 15)
         self.assertFalse(self.window.has_unsaved_project_changes())
 

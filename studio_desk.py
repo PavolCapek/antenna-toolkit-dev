@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import IntEnum
 from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
@@ -23,6 +24,13 @@ BUILD_LABELS = {
     "vswr": "VSWR plot",
     "datasheet": "Datasheet PDF",
 }
+
+
+class DeskPage(IntEnum):
+    PROJECT = 0
+    GENERATE = 1
+    OUTPUTS = 2
+    PRESETS = 3
 
 
 def heading(text: str, *, page: bool = False) -> QLabel:
@@ -202,7 +210,7 @@ class GenerationDeskMixin:
         navigation = QVBoxLayout(rail)
         navigation.setContentsMargins(13, 14, 13, 12)
         navigation.setSpacing(7)
-        project_label = detail("Project")
+        project_label = detail("Active project")
         project_label.setBuddy(self.project_combo)
         self.project_combo.setAccessibleName("Active project")
         navigation.addWidget(project_label)
@@ -230,7 +238,7 @@ class GenerationDeskMixin:
         setup_header.addWidget(self.desk_apply_preset)
         setup_header.addWidget(self.project_save_button)
         setup_layout.addLayout(setup_header)
-        setup_layout.addWidget(self.setup_sections, 1)
+        setup_layout.addWidget(self.workflow_tabs, 1)
         self.desk_pages.addWidget(setup)
         self.desk_pages.addWidget(generate_page)
         self.desk_outputs = QStackedWidget()
@@ -240,19 +248,27 @@ class GenerationDeskMixin:
         self.desk_outputs.addWidget(self.desk_pdf)
         self.desk_pages.addWidget(self.desk_outputs)
 
+        presets = QWidget()
+        presets_layout = QVBoxLayout(presets)
+        presets_layout.setContentsMargins(18, 12, 18, 10)
+        presets_layout.addWidget(heading("Presets", page=True))
+        presets_layout.addWidget(self.preset_section, 1)
+        self.desk_pages.addWidget(presets)
+
         self.desk_nav = QButtonGroup(self)
-        for index, (name, icon) in enumerate((
-            ("Project setup", QStyle.SP_DirIcon),
-            ("Generate", QStyle.SP_MediaPlay),
-            ("Output files", QStyle.SP_FileIcon),
-        )):
+        for page, name, icon in (
+            (DeskPage.PROJECT, "Project", QStyle.SP_DirIcon),
+            (DeskPage.PRESETS, "Presets", QStyle.SP_FileDialogDetailedView),
+            (DeskPage.GENERATE, "Generate", QStyle.SP_MediaPlay),
+            (DeskPage.OUTPUTS, "Output files", QStyle.SP_FileIcon),
+        ):
             button = QPushButton(name)
             button.setObjectName("deskNav")
             button.setCheckable(True)
             navigation.addWidget(button)
-            self.desk_nav.addButton(button, index)
+            self.desk_nav.addButton(button, page)
             button.setProperty("standardIcon", int(icon))
-        self.desk_nav.button(0).setChecked(True)
+        self.desk_nav.button(DeskPage.PROJECT).setChecked(True)
         self.desk_nav.idClicked.connect(self._show_desk_page)
         navigation.addStretch(1)
         navigation.addWidget(self.console_toggle)
@@ -262,6 +278,7 @@ class GenerationDeskMixin:
         self.statusBar().addWidget(self.desk_status, 1)
         self.statusBar().addPermanentWidget(self.project_save_state_indicator)
         self.statusBar().messageChanged.connect(lambda message: self.desk_status.setVisible(not message))
+        self.desk_pages.currentChanged.connect(self._sync_desk_navigation)
 
     def refresh_desk_icons(self) -> None:
         for button in self.desk_nav.buttons():
@@ -275,11 +292,17 @@ class GenerationDeskMixin:
                 button.setIcon(QIcon(pixmap))
 
     def _show_desk_page(self, index: int) -> None:
-        if index == 2:
+        if index == DeskPage.OUTPUTS:
             self._show_desk_outputs()
         self.desk_pages.setCurrentIndex(index)
-        self.desk_nav.button(index).setChecked(True)
         self.refresh_derived_paths()
+
+    def _sync_desk_navigation(self, index: int) -> None:
+        button = self.desk_nav.button(index)
+        button.setChecked(True)
+        self.project_save_state_indicator.setVisible(index != DeskPage.PRESETS)
+        if index in (DeskPage.PROJECT, DeskPage.PRESETS):
+            self.store.set("desk_setup_section", button.text())
 
     def _focus_desk_issue(self, code: str) -> None:
         if code == "missing_project":
@@ -657,8 +680,7 @@ class GenerationDeskMixin:
             self.status("Generate the PDF first.")
             return
         self.desk_outputs.setCurrentIndex(1)
-        self.desk_pages.setCurrentIndex(2)
-        self.desk_nav.button(2).setChecked(True)
+        self.desk_pages.setCurrentIndex(DeskPage.OUTPUTS)
         self.desk_pdf.load(path)
         self.desk_pdf.set_freshness(self._desk_pdf_stale)
 

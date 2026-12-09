@@ -51,7 +51,7 @@ from pipeline.stages import (
     stage_tool_versions,
 )
 from pipeline.versions import DATASHEET_RENDER_VERSION, PLOT_ASSET_STYLE_VERSION, VSWR_ASSET_STYLE_VERSION
-from studio_desk import FrequencyList, GenerationDeskMixin, detail, heading, panel as desk_panel, set_row, table
+from studio_desk import DeskPage, FrequencyList, GenerationDeskMixin, detail, heading, panel as desk_panel, set_row, table
 from studio_run import StudioRunMixin
 from studio_runtime import (
     FULL_PIPELINE_STAGE_KEYS,
@@ -622,8 +622,8 @@ class ResponsiveCardPanel(QWidget):
         self._columns = columns
         while self.grid.count():
             self.grid.takeAt(0)
-        for column in range(columns):
-            self.grid.setColumnStretch(column, 1)
+        for column in range(self.max_columns):
+            self.grid.setColumnStretch(column, int(column < columns))
         for index, card in enumerate(self._ordered_cards(columns)):
             row = index // columns
             column = index % columns
@@ -1101,7 +1101,7 @@ class HelpWindow(QWidget):
         workspace_card = Card("Workspace guide", "Flow")
         workspace_note = QLabel(
             "1. Create or select a project.\n"
-            "2. Add the far-field, Touchstone, and Technical data sources under Project setup.\n"
+            "2. Open Project in the sidebar and add the far-field, Touchstone, and Technical data sources.\n"
             "3. Choose a PDF template and radiation frequencies under Document.\n"
             "4. Open Generate to see which steps are needed and select Generate PDF.\n"
             "5. Review the finished PDF or open related files from Output files."
@@ -2168,11 +2168,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self.workflow_tabs.addTab(inputs_scroll, "Sources")
         self.workflow_tabs.addTab(document_scroll, "Document")
         self.workflow_tabs.addTab(self.override_tabs, "Overrides")
-        self.setup_sections = QTabWidget()
-        self.setup_sections.setObjectName("setupSections")
-        self.setup_sections.setDocumentMode(True)
-        self.setup_sections.addTab(self.workflow_tabs, "Project")
-        self.setup_sections.addTab(self.preset_section, "Presets")
         self.build_desk_shell(root_lay, run_scroll, output_scroll)
         self.setCentralWidget(root)
 
@@ -2208,32 +2203,23 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         else:
             self._select_tab(self.override_tabs, self.store.get("desk_override_tab_name", "Processing"))
         self._select_tab(self.preset_editor, self.store.get("desk_preset_tab_name", "Processing"))
-        self.setup_sections.setCurrentIndex(int(self.store.get("desk_setup_section") == "Presets"))
+        if self.store.get("desk_setup_section") == "Presets":
+            self.desk_pages.setCurrentIndex(DeskPage.PRESETS)
         for tabs, key in (
             (self.workflow_tabs, "desk_setup_tab_name"),
             (self.override_tabs, "desk_override_tab_name"),
             (self.preset_editor, "desk_preset_tab_name"),
-            (self.setup_sections, "desk_setup_section"),
         ):
             tabs.tabBar().setDrawBase(False)
             tabs.currentChanged.connect(
                 lambda index, widget=tabs, store_key=key: self.store.set(store_key, widget.tabText(index))
             )
-        self.setup_sections.currentChanged.connect(self._show_setup_actions)
-        self.desk_pages.currentChanged.connect(lambda: self._show_setup_actions(self.setup_sections.currentIndex()))
-        self._show_setup_actions(self.setup_sections.currentIndex())
-
-    def _show_setup_actions(self, index: int) -> None:
-        self.desk_apply_preset.setVisible(index == 0)
-        self.project_save_button.setVisible(index == 0)
-        self.project_save_state_indicator.setVisible(index == 0 or self.desk_pages.currentIndex() != 0)
 
     def _select_workflow_tab(self, title: str) -> None:
         if self._select_tab(self.override_tabs, title):
             title = "Overrides"
         if self._select_tab(self.workflow_tabs, title):
-            self.setup_sections.setCurrentIndex(0)
-            self._show_desk_page(0)
+            self._show_desk_page(DeskPage.PROJECT)
 
     def _show_inputs_tab(self) -> None:
         self._select_workflow_tab("Sources")
@@ -2858,7 +2844,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
                 #workflowTabs QTabBar::tab, #overrideTabs QTabBar::tab, #presetEditor QTabBar::tab { background: transparent; border: 0; border-radius: 0; padding: 6px 12px; min-width: 0; }
                 #workflowTabs QTabBar::tab:selected, #overrideTabs QTabBar::tab:selected, #presetEditor QTabBar::tab:selected { border-bottom: 2px solid %(primary_bg)s; color: %(title_color)s; }
                 #workflowTabs QTabBar::tab:hover, #overrideTabs QTabBar::tab:hover, #presetEditor QTabBar::tab:hover { background: %(button_hover)s; }
-                #setupSections::pane { margin-top: 0; }
                 QScrollArea > QWidget > QWidget { background: %(window_bg)s; }
                 QScrollBar { background: %(input_bg)s; border: 0; }
                 QScrollBar:vertical { width: 10px; }
@@ -4105,7 +4090,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             self,
             name=self.active_project_name,
             title="Edit Project",
-            note_text="Update far-field and Touchstone files under Project setup, then save your changes.",
+            note_text="Update far-field and Touchstone files under Project → Sources, then save your changes.",
         )
         if dialog.exec() != QDialog.Accepted:
             return

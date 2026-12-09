@@ -4,6 +4,7 @@ import pytest
 from PySide6.QtWidgets import QLabel
 
 from studio_dirty_state_base import *
+from studio_desk import DeskPage
 
 
 pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
@@ -43,12 +44,14 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
                 self.assertEqual(left.y(), right.y())
             else:
                 self.assertLess(left.y(), right.y())
+                self.assertEqual(left.width(), panel.width())
+                self.assertEqual(right.width(), panel.width())
             self.assertEqual(self.window.override_tabs.currentWidget().horizontalScrollBar().maximum(), 0)
 
     def test_readiness_routes_from_presets_to_project_fields(self) -> None:
-        self.window.setup_sections.setCurrentIndex(1)
+        self.window.desk_nav.button(DeskPage.PRESETS).click()
         self.window._focus_desk_issue("missing_template")
-        self.assertEqual(self.window.setup_sections.currentIndex(), 0)
+        self.assertTrue(self.window.desk_nav.button(DeskPage.PROJECT).isChecked())
         self.assertEqual(self.window.workflow_tabs.currentIndex(), 2)
         self.assertEqual(self.window.override_tabs.tabText(self.window.override_tabs.currentIndex()), "PDF settings")
         self.assertEqual(self.window.store.get("desk_override_tab_name"), "PDF settings")
@@ -60,6 +63,7 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
 
     def test_setup_restores_legacy_plot_style_under_overrides(self) -> None:
         self.window.store.set("desk_setup_tab_name", "Plot style")
+        self.window.store.set("desk_setup_section", "Presets")
         root = Path(self.temp_dir.name)
         with (
             mock.patch.object(studio_module, "STATE_FILE", root / "studio-state.json"),
@@ -69,10 +73,13 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         ):
             reopened = ModernMainWindow()
         try:
-            self.assertEqual(reopened.setup_sections.currentIndex(), 0)
+            self.assertEqual(reopened.desk_pages.currentIndex(), DeskPage.PRESETS)
+            self.assertTrue(reopened.desk_nav.button(DeskPage.PRESETS).isChecked())
+            reopened.desk_nav.button(DeskPage.PROJECT).click()
             self.assertEqual(reopened.workflow_tabs.currentIndex(), 2)
             self.assertEqual(reopened.override_tabs.tabText(reopened.override_tabs.currentIndex()), "Plot style")
-            reopened.setup_sections.setCurrentIndex(1)
+            self.assertEqual(reopened.store.get("desk_setup_section"), "Project")
+            reopened.desk_nav.button(DeskPage.PRESETS).click()
             reopened.preset_editor.setCurrentIndex(3)
             self.assertEqual(reopened.store.get("desk_setup_section"), "Presets")
             self.assertEqual(reopened.store.get("desk_preset_tab_name"), "PDF settings")
@@ -127,17 +134,21 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
             self.assertEqual([combo.itemData(i) for i in range(combo.count() - 1)], expected_colors)
             self.assertTrue(all(not combo.itemIcon(i).isNull() for i in range(combo.count())))
 
-    def test_generation_desk_navigation_switches_between_three_pages(self) -> None:
+    def test_generation_desk_navigation_opens_four_sidebar_pages(self) -> None:
         self.window._compact_layout = False
         self.window._apply_layout_metrics()
 
         self.assertEqual(self.window.desk_rail.width(), 218)
-        for index, name in enumerate(("Project setup", "Generate", "Output files")):
-            button = self.window.desk_nav.button(index)
-            self.assertEqual(button.text(), name)
+        self.assertEqual(
+            [button.text() for button in self.window.desk_nav.buttons()],
+            ["Project", "Presets", "Generate", "Output files"],
+        )
+        for page in DeskPage:
+            button = self.window.desk_nav.button(page)
             button.click()
             self.assertTrue(button.isChecked())
-            self.assertEqual(self.window.desk_pages.currentIndex(), index)
+            self.assertEqual(self.window.desk_pages.currentIndex(), page)
+        self.assertTrue(self.window.desk_pages.currentWidget().isAncestorOf(self.window.preset_editor))
 
     def test_configuration_changes_debounce_refresh_work(self) -> None:
         with mock.patch.object(self.window, "refresh_derived_paths") as refresh:

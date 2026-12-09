@@ -21,7 +21,7 @@ This Windows PySide6 app processes CST far-field `.ffs` exports and Touchstone `
 
 ## Generation Desk UI design
 
-The PySide6 app opens in Generation Desk with persistent **Project setup**, **Generate**, and **Output files** navigation. The first launch under this UI selects Midnight, and subsequent launches use the saved theme. The original mockups describe the visual style.
+The PySide6 app opens in Generation Desk with **Project**, **Presets**, **Generate**, and **Output files** in the sidebar. The first launch under this UI selects Midnight, and subsequent launches use the saved theme. The original mockups describe the visual style.
 
 | Area | Mockups |
 | --- | --- |
@@ -29,7 +29,7 @@ The PySide6 app opens in Generation Desk with persistent **Project setup**, **Ge
 | Generate | [Ready and build plan](design/generation-desk/07-generate-ready.png), [Running](design/generation-desk/08-generating.png), [Failed and retry](design/generation-desk/09-generate-failed.png), [Complete](design/generation-desk/10-generate-complete.png) |
 | Output files | [Output browser](design/generation-desk/11-output-files.png), [Review PDF](design/generation-desk/12-pdf-review.png) |
 
-- **Project setup** has **Project** and **Presets** sections. **Project** contains **Sources**, **Document**, and **Overrides**. **Sources** groups far-field, Touchstone, and Technical data. **Document** uses click-to-move frequency lists. Saved unavailable selections stay with the project and are excluded from export. Defaults use the template's automatic selection, while an explicit empty selection omits radiation patterns. Only PDFs with the old empty-selection behavior require a one-time rebuild.
+- **Project** opens the setup page with **Sources**, **Document**, and **Overrides**. **Sources** groups far-field, Touchstone, and Technical data. **Document** uses click-to-move frequency lists. Saved unavailable selections stay with the project and are excluded from export. Defaults use the template's automatic selection, while an explicit empty selection omits radiation patterns. Only PDFs with the old empty-selection behavior require a one-time rebuild.
 - **Overrides** and **Presets** share **Processing**, **Y-Axis Ranges**, **Plot style**, and **PDF settings** forms with independent values. Processing uses top-aligned columns that stack on compact windows. **Generate** uses a single readiness banner, build table, and **Show Console**. **Project actions** contains the full pipeline, standalone stages, validation, and output cleanup.
 - **Generate PDF** reuses current dependencies and keeps the previous PDF accessible during regeneration or after failure. Retry resumes from the remaining steps. The build table shows Compliance when the manual run includes it.
 - **Review PDF** stays inside Studio and renders the published file with thumbnails, page navigation, and zoom. It opens the PDF from memory so the file can be replaced while it is being reviewed. On compact windows the build table stacks above the output panel.
