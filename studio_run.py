@@ -515,6 +515,7 @@ class StudioRunMixin:
                     python_executable=which_python(),
                     script_path=SCRIPT_PLOT,
                     context=context,
+                    reuse_unchanged=True,
                 )
             elif stage_key == "vswr":
                 args = build_vswr_command(

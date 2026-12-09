@@ -42,10 +42,10 @@ import json
 from pathlib import Path
 import re
 import math
-import shutil
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from matplotlib import __version__ as matplotlib_version
 from matplotlib.lines import Line2D
 from matplotlib import transforms as mtransforms
 from matplotlib.offsetbox import AnchoredOffsetbox, DrawingArea, HPacker, TextArea, VPacker
@@ -61,15 +61,14 @@ from legend_utils import (
 )
 from datasheet.artifacts import (
     artifact_manifest_path,
+    artifact_publish_lock,
     build_asset_record,
     load_artifact_manifest,
-    rebase_artifact_paths,
-    save_artifact_manifest,
-    update_artifact_manifest,
 )
 from pipeline.atomic import StageWorkspace
 from pipeline.progress import emit_progress
 from plotting.cartesian import render_cartesian_plot
+from plotting.reuse import PLOT_FAMILIES, file_digest, plot_signatures, publish_plots, reusable_families
 from plotting.common import (
     apply_frequency_ticks,
     build_step_ticks,
@@ -626,6 +625,7 @@ def main():
     ))
     parser.add_argument("input_xlsx", help="Path to Excel .xlsx file")
     parser.add_argument("--out-dir", default=None, help="Directory to write SVGs.")
+    parser.add_argument("--reuse-unchanged", action="store_true", help="Reuse chart families whose inputs and SVGs are unchanged.")
     parser.add_argument("--grid-color", default="#6f7a81", help="Grid/axis color (hex).")
     parser.add_argument("--grid-line-width", type=float, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--cartesian-grid-line-width", type=float, default=None, help="Line width used for cartesian plot grid lines, axes, and tick marks.")
@@ -721,16 +721,28 @@ def main():
     cartesian_legend_font_size = float(args.cartesian_legend_font_size if args.cartesian_legend_font_size is not None else (args.legend_font_size if args.legend_font_size is not None else DEFAULT_LEGEND_FONT_SIZE))
     polar_legend_font_size = float(args.polar_legend_font_size if args.polar_legend_font_size is not None else (args.legend_font_size if args.legend_font_size is not None else DEFAULT_LEGEND_FONT_SIZE))
 
+    workbook_path = Path(args.input_xlsx)
+    bookstem = workbook_path.stem
+    final_out_dir = Path(args.out_dir).resolve() if args.out_dir else workbook_path.resolve().parent
+    workbook_digest = file_digest(workbook_path) if workbook_path.is_file() else None
+    signatures = {}
+    if workbook_digest:
+        renderer_versions = (matplotlib_version, np.__version__, pd.__version__, str(plt.rcParams))
+        signatures = plot_signatures(args, workbook_digest, renderer_versions)
+    reused = {}
+    manifest_path = artifact_manifest_path(final_out_dir, bookstem)
+    if args.reuse_unchanged and signatures and manifest_path.exists():
+        with artifact_publish_lock(final_out_dir):
+            published = load_artifact_manifest(manifest_path, bookstem=bookstem)
+            reused = reusable_families(published, signatures, final_out_dir)
+            if len(reused) == len(PLOT_FAMILIES) and any(reused.values()) and file_digest(workbook_path) == workbook_digest:
+                emit_progress("plot", 1, 1, "Reusing current plot files")
+                return
+
     xls = pd.ExcelFile(args.input_xlsx)
     sheet_names = xls.sheet_names
-    bookstem = Path(args.input_xlsx).stem
-    final_out_dir = (Path(args.out_dir) if args.out_dir else Path(args.input_xlsx).resolve().parent).resolve()
-    final_out_dir.mkdir(parents=True, exist_ok=True)
     stage = StageWorkspace(final_out_dir, "plot")
     out_dir = stage.root
-    for generated_polar_dir in (out_dir / "polar_combined", out_dir / "polar_single"):
-        if generated_polar_dir.exists():
-            shutil.rmtree(generated_polar_dir)
     rings = tuple(float(x) for x in args.rings.split(","))
 
     # collect polar pattern sheets
@@ -742,9 +754,9 @@ def main():
         if low.endswith("_phi90"): return name[:-6]
         return name
 
-    workbook_manifest = read_workbook_manifest(args.input_xlsx)
+    workbook_manifest = read_workbook_manifest(args.input_xlsx) if "polar" not in reused else None
     grouped: dict[str, dict[str, pd.DataFrame]] = {}
-    for s in polar_sheets:
+    for s in polar_sheets if "polar" not in reused else ():
         base = base_of(s)
         grouped.setdefault(base, {})
         if s.lower().endswith("_phi0"):
@@ -914,7 +926,13 @@ def main():
             steps += int(has_az or has_el) + int(has_e or has_h) + int(has_az) + int(has_el) + int(has_e) + int(has_h)
         return steps
 
-    progress_total = int(bool(gain_series)) + int(bool(bw_series)) + len(beamwidth_plane_specs) + int(bool(be_series)) + _count_polar_progress_steps()
+    progress_total = (
+        int(bool(gain_series) and "gain" not in reused)
+        + int(bool(bw_series) and "beamwidth" not in reused)
+        + (len(beamwidth_plane_specs) if "beamwidth_planes" not in reused else 0)
+        + int(bool(be_series) and "beam_efficiency" not in reused)
+        + _count_polar_progress_steps()
+    )
     progress_step = 0
 
     def advance_plot_progress(label: str) -> None:
@@ -925,7 +943,7 @@ def main():
         emit_progress("plot", progress_step, progress_total, label)
 
     # Gain plot
-    if gain_series:
+    if gain_series and "gain" not in reused:
         series_g_raw = gain_series[:2]
         freq_g_raw = gain_freqs[:2]
         names_g = apply_legend_labels(gain_names[:2], gain_legend_labels)
@@ -980,7 +998,7 @@ def main():
                 manifest_gain = build_asset_record(out_gain, legend_path=out_gain_legend)
 
     # Beamwidth
-    if bw_series:
+    if bw_series and "beamwidth" not in reused:
         freq_bw = common_frequency_axis(bw_freqs)
         if freq_bw is None or len(freq_bw) == 0:
             advance_plot_progress("Skipped beamwidth plot: no common frequency axis")
@@ -1031,7 +1049,7 @@ def main():
                 manifest_beamwidth = build_asset_record(out_bw, legend_path=out_bw_legend)
 
     # Per-polarization E-plane/H-plane beamwidth plots
-    for spec in beamwidth_plane_specs:
+    for spec in beamwidth_plane_specs if "beamwidth_planes" not in reused else ():
         plane_label = str(spec["plane_label"])
         polarization = str(spec["polarization"])
         freq_axes = spec["freq_axes"]
@@ -1089,7 +1107,7 @@ def main():
             manifest_beamwidth_planes.append(manifest_plane)
 
     # Beam efficiency
-    if be_series:
+    if be_series and "beam_efficiency" not in reused:
         freq_be = common_frequency_axis(be_freqs)
         if freq_be is None or len(freq_be) == 0:
             advance_plot_progress("Skipped beam efficiency plot: no common frequency axis")
@@ -1436,75 +1454,20 @@ def main():
             if manifest_plane is not None:
                 manifest_polar_planes.append(manifest_plane)
 
-    if not any(out_dir.rglob("*.svg")):
-        raise SystemExit("No workbook samples overlap the requested frequency window; existing plots were preserved.")
-
-    update_artifact_manifest(
-        out_dir,
-        bookstem,
-        gain=manifest_gain,
-        beamwidth=manifest_beamwidth,
-        beam_efficiency=manifest_beam_efficiency,
-        beamwidth_planes=manifest_beamwidth_planes,
-        polar_combined=manifest_polar_combined,
-        polar_combined_planes=manifest_polar_combined_planes,
-        polar_single=manifest_polar_single,
-        polar_planes=manifest_polar_planes,
-    )
-
-    staged_manifest_path = artifact_manifest_path(out_dir, bookstem)
-    staged_manifest = load_artifact_manifest(staged_manifest_path, bookstem=bookstem)
-    staged_asset_paths: list[Path] = []
-
-    def collect_staged_assets(node: object) -> None:
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key in {"svg", "legend_svg"} and isinstance(value, str):
-                    try:
-                        staged_asset_paths.append(Path(value).resolve().relative_to(stage.root))
-                    except ValueError as exc:
-                        raise SystemExit(f"Plot renderer returned an output outside its staging directory: {value}") from exc
-                else:
-                    collect_staged_assets(value)
-        elif isinstance(node, list):
-            for value in node:
-                collect_staged_assets(value)
-
-    collect_staged_assets(staged_manifest.get("charts", {}))
-    final_manifest_path = artifact_manifest_path(final_out_dir, bookstem)
-    merged_manifest = load_artifact_manifest(final_manifest_path, bookstem=bookstem)
-    staged_charts = rebase_artifact_paths(staged_manifest.get("charts", {}), stage.root, final_out_dir)
-    merged_charts = merged_manifest.setdefault("charts", {})
-    plot_keys = {
-        "gain",
-        "beamwidth",
-        "beam_efficiency",
-        "beamwidth_planes",
-        "polar_combined",
-        "polar_combined_planes",
-        "polar_single",
-        "polar_planes",
+    charts = {
+        "gain": manifest_gain,
+        "beamwidth": manifest_beamwidth,
+        "beam_efficiency": manifest_beam_efficiency,
+        "beamwidth_planes": manifest_beamwidth_planes,
+        "polar_combined": manifest_polar_combined,
+        "polar_combined_planes": manifest_polar_combined_planes,
+        "polar_single": manifest_polar_single,
+        "polar_planes": manifest_polar_planes,
     }
-    for key in plot_keys:
-        merged_charts[key] = staged_charts.get(key)
-    save_artifact_manifest(staged_manifest_path, merged_manifest)
-
-    manifest_name = staged_manifest_path.name
-    required = [entry.name for entry in stage.root.iterdir() if entry.name != manifest_name]
-    required.append(manifest_name)
-    obsolete: list[str] = []
-    required_set = set(required)
-    for pattern in (
-        f"{bookstem}-gain*.svg",
-        f"{bookstem}-beamwidth*.svg",
-        f"{bookstem}-beam-efficiency*.svg",
-        f"{bookstem}-polar*.svg",
-    ):
-        obsolete.extend(path.name for path in final_out_dir.glob(pattern) if path.name not in required_set)
-    for directory_name in ("polar_combined", "polar_single"):
-        if (final_out_dir / directory_name).exists() and directory_name not in required_set:
-            obsolete.append(directory_name)
-    stage.publish(required, obsolete=obsolete, validate=staged_asset_paths)
+    with artifact_publish_lock(final_out_dir):
+        if workbook_digest is not None and file_digest(workbook_path) != workbook_digest:
+            raise SystemExit("The input workbook changed during plot generation. Run Plots again.")
+        publish_plots(stage, bookstem, charts, signatures, reused)
 
 if __name__ == "__main__":
     main()

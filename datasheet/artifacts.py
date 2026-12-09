@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +16,22 @@ _ASSET_PATH_KEYS = {"svg", "legend_svg"}
 def artifact_manifest_path(out_dir: str | Path, bookstem: str) -> Path:
     directory = Path(out_dir).resolve()
     return directory / f"{bookstem}{ARTIFACT_MANIFEST_SUFFIX}"
+
+
+@contextmanager
+def artifact_publish_lock(output_dir: Path) -> Iterator[None]:
+    """Serialize updates to the shared chart manifest and its files."""
+    with (output_dir / ".artifacts.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 def _empty_manifest(bookstem: str) -> dict[str, Any]:
@@ -99,7 +118,7 @@ def load_artifact_manifest(path: str | Path, *, bookstem: str | None = None) -> 
             if isinstance(default, list)
         )
         if invalid_plot_lists:
-            # Plots republishes its chart families together. VSWR has its own publisher.
+            # Rebuild malformed plot records and retain the independently published VSWR record.
             normalized_charts["vswr"] = charts.get("vswr")
         else:
             normalized_charts.update({key: charts[key] for key in normalized_charts if charts.get(key) is not None})
@@ -117,6 +136,8 @@ def save_artifact_manifest(path: str | Path, manifest: dict[str, Any]) -> Path:
         "bookstem": str(manifest.get("bookstem") or ""),
         "charts": manifest.get("charts") or {},
     }
+    if isinstance(manifest.get("plot_reuse"), dict):
+        payload["plot_reuse"] = manifest["plot_reuse"]
     manifest_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     return manifest_path
 

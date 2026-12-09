@@ -64,6 +64,7 @@ class GenerationDeskTests(StudioDirtyStateBase):
             window.desk_run_action.click()
         commands = dict(enqueue.call_args.args[0])
         assert list(commands) == list(DATASHEET_STAGES)
+        assert "--reuse-unchanged" in commands["plot"]
         assert "--technical-data-workbook" not in commands["datasheet"]
         assert "--technical-data-sheet" not in commands["datasheet"]
         assert commands["datasheet"][commands["datasheet"].index("--project-name") + 1] == self.project.name
@@ -85,7 +86,9 @@ class GenerationDeskTests(StudioDirtyStateBase):
             assert self.window.desk_run_action.text() == "Retry failed step"
             self.window.desk_run_action.click()
 
-        assert [key for key, _args in enqueue.call_args.args[0]] == ["plot", "datasheet"]
+        commands = dict(enqueue.call_args.args[0])
+        assert list(commands) == ["plot", "datasheet"]
+        assert "--reuse-unchanged" in commands["plot"]
 
     def test_missing_manifest_plot_is_rebuilt_before_pdf_retry(self) -> None:
         self.configure_sources()

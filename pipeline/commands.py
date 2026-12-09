@@ -153,6 +153,7 @@ def build_plot_command(
     settings: PresetSettings | None = None,
     polar_port_labels_json: str = "",
     context: RunContext | None = None,
+    reuse_unchanged: bool = False,
 ) -> list[str]:
     if context is not None:
         input_workbook = context.beam_output
@@ -241,6 +242,8 @@ def build_plot_command(
     _append_if_nonzero(args, "--beam-eff-y-step", settings.beam_eff_y_step)
     if settings.shared_xlog:
         args.append("--x-log")
+    if reuse_unchanged:
+        args.append("--reuse-unchanged")
     append_shared_frequency_window(args, settings)
     return args
 

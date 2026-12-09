@@ -34,6 +34,7 @@ from plot import (
 )
 from datasheet.artifacts import (
     artifact_manifest_path,
+    artifact_publish_lock,
     build_asset_record,
     load_artifact_manifest,
     rebase_artifact_paths,
@@ -395,25 +396,24 @@ def main():
     staged_manifest_path = artifact_manifest_path(out_path.parent, bookstem)
     staged_manifest = load_artifact_manifest(staged_manifest_path, bookstem=bookstem)
     final_manifest_path = artifact_manifest_path(final_out_path.parent, bookstem)
-    merged_manifest = load_artifact_manifest(final_manifest_path, bookstem=bookstem)
     staged_vswr = rebase_artifact_paths(
         staged_manifest.get("charts", {}).get("vswr"),
         stage.root,
         final_out_path.parent,
     )
-    merged_manifest.setdefault("charts", {})["vswr"] = staged_vswr
-    save_artifact_manifest(staged_manifest_path, merged_manifest)
     required = [final_out_path.name]
     final_legend_path = None
     if legend_path:
         final_legend_path = final_out_path.parent / Path(legend_path).name
         required.append(Path(legend_path).name)
     required.append(staged_manifest_path.name)
-    obsolete = []
     expected_legend = final_out_path.with_name(f"{final_out_path.stem}-legend{final_out_path.suffix}")
-    if final_legend_path is None and expected_legend.exists():
-        obsolete.append(expected_legend.name)
-    stage.publish(required, obsolete=obsolete)
+    with artifact_publish_lock(final_out_path.parent):
+        obsolete = [expected_legend.name] if final_legend_path is None and expected_legend.exists() else []
+        merged_manifest = load_artifact_manifest(final_manifest_path, bookstem=bookstem)
+        merged_manifest["charts"]["vswr"] = staged_vswr
+        save_artifact_manifest(staged_manifest_path, merged_manifest)
+        stage.publish(required, obsolete=obsolete)
     print(f"Saved: {final_out_path}")
     if final_legend_path:
         print(f"Saved: {final_legend_path}")
