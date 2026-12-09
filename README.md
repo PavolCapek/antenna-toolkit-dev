@@ -113,11 +113,11 @@ python antenna_toolkit_studio.py
 
 ### 1. Set up a project
 
-- Create or select a project from the sidebar. A new project can start from defaults or a shared preset.
+- Create or select a project from the sidebar. Choose a shared preset or use the built-in defaults.
 - Open **Project** in the sidebar. In **Sources**, add CST far-field files and set their port labels. Select the Touchstone file and Technical data workbook or Google Sheet in their own sections.
 - In **Document**, select the technical worksheet and enter the ADF model if needed. Click frequencies to move them between **Unselected** and **Selected**. An empty selection omits radiation patterns from the PDF. **Project defaults** restores the template's automatic selection.
-- Use **Overrides** to adjust processing, Y-axis ranges, plot style, or PDF settings for the active project. **Save project** stores its inputs and effective settings in `Projects\<project>\project.json`.
-- Open **Presets** in the sidebar to edit reusable settings. **Save preset** writes them to `Presets/`. **Apply preset** previews and copies saved preset values to the active project. Use **Save project** to keep the applied settings.
+- **Use preset** previews a preset and links it to the active project. **Save project** stores the link and project-specific settings in `Projects\<project>\project.json`.
+- Edit processing, Y-axis ranges, plot style, and PDF settings in **Presets**. **Save preset** updates every project linked to that preset. For a variation, use **Preset actions → Duplicate preset**, edit and save the copy, then link it to the project.
 
 ### 2. Generate the PDF
 
@@ -206,8 +206,8 @@ Mid-band beamwidth headers use the widest available port beamwidth. This is an
 envelope of the supplied simulation samples, without an added manufacturing margin.
 All enabled inputs should describe the same antenna and operating band.
 
-Set **ADF manufacturer** and **ADF model** in the processing settings; they are
-saved with projects and presets. Blank values use `UNKNOWN` for manufacturer
+Set **ADF manufacturer** in **Presets → Processing** and **ADF model** in **Project → Document**.
+Blank values use `UNKNOWN` for manufacturer
 and the output filename stem for model. CLI equivalents are `--adf-manufacturer`,
 `--adf-model`, and `--port-labels-json`; `--adf-fmin` and `--adf-fmax` set the
 ADF frequency bounds in GHz. The file uses ASCII, Windows CRLF line
@@ -228,7 +228,7 @@ Numeric cells are written as real numbers, not strings.
 
 The Compliance stage evaluates every enabled `.ffs` file and every frequency
 sample available in each file. The Standards compliance controls on the
-**Processing** page under **Overrides** can limit the calculation to an independent minimum and maximum
+**Processing** page under **Presets** can limit the calculation to an independent minimum and maximum
 frequency in GHz. Its workbook contains:
 
 - a per-frequency summary with the best ETSI RPE class, ETSI XPD category, and FCC performance standard passed

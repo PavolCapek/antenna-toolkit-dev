@@ -92,7 +92,7 @@ class StudioProjectStateTests(StudioDirtyStateBase):
 
         self.assertTrue(self.window.has_unsaved_project_changes())
         self.assertEqual(self.window.collect_ffs_items()[0]["port_label"], "Port 1")
-        self.assertNotIn("port_label", self.window.collect_preset_values())
+        self.assertNotIn("port_label", self.window.current_preset_settings().to_dict())
 
         self.window.save_project_changes()
         loaded = self.window.project_store.load_project(self.project.slug)
@@ -133,7 +133,7 @@ class StudioProjectStateTests(StudioDirtyStateBase):
         self.assertIsNone(self.window._project_radiation_frequencies)
         self.assertEqual(self.window.selected_radiation_frequencies(), [1.5])
         self.window.save_project_changes()
-        self.assertNotIn("radiation_pattern_frequencies_ghz", self.window.collect_preset_values())
+        self.assertNotIn("radiation_pattern_frequencies_ghz", self.window.current_preset_settings().to_dict())
         initial_snapshot = self.window._current_stage_snapshot("datasheet")
 
         self.window._show_document_tab()
@@ -228,7 +228,7 @@ class StudioProjectStateTests(StudioDirtyStateBase):
         self.window._add_ffs_files(["Input data/a.ffs"])
         self.window._set_touchstone("Input data/a.s2p")
         self.window._set_technical_data("Input data/tech.xlsx")
-        self.window.beam_smooth.setValue(11)
+        self.assign_preset(smooth=11)
         self.window.save_project_changes()
         self.app.processEvents()
 
@@ -250,7 +250,7 @@ class StudioProjectStateTests(StudioDirtyStateBase):
         self.assertEqual(loaded.technical_data_file, "")
         self.assertEqual(loaded.presets, {})
         self.assertEqual(loaded.active_preset, "")
-        self.assertEqual(loaded.settings, self.window._default_project_settings())
+        self.assertEqual(loaded.settings, {"adf_model": ""})
 
     def test_edit_project_renames_project_and_keeps_saved_inputs(self) -> None:
         self.window._add_ffs_files(["Input data/a.ffs"])

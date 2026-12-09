@@ -20,13 +20,8 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         source = Path(self.temp_dir.name) / "port1.ffs"
         source.write_text("ffs", encoding="ascii")
         self.window._add_ffs_files([{"path": str(source), "enabled": True, "port_label": "V"}])
-        self.window.adf_manufacturer.setText("Maker")
+        self.assign_preset(adf_manufacturer="Maker", compliance_fmin=4.9, compliance_fmax=6.1)
         self.window.adf_model.setText("Model")
-        self.window.compliance_fmin.setValue(4.9)
-        self.window.compliance_fmax.setValue(6.1)
-        values = self.window.collect_preset_values()
-        normalized = qt_module.normalize_preset_payload({"ADF": values})["ADF"]
-        self.window.apply_preset_values(normalized)
         self.assertEqual(self.window.current_preset_settings().adf_model, "Model")
         self.assertEqual(self.window._stage_settings_snapshot("beam")["adf_manufacturer"], "Maker")
         with (
@@ -49,19 +44,18 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.window._stage_state("beam")["snapshot"] = self.window._current_stage_snapshot("beam")
         with mock.patch.object(self.window, "_stage_output_exists", return_value=True):
             self.assertFalse(self.window._stage_is_stale("beam"))
-            self.window.compliance_fmin.setValue(5.0)
+            self.assign_preset(compliance_fmin=5.0)
             self.assertTrue(self.window._stage_is_stale("beam"))
 
     def test_invalid_compliance_frequency_range_blocks_workbook_adf(self) -> None:
-        self.window.compliance_fmin.setValue(6.0)
-        self.window.compliance_fmax.setValue(5.0)
+        self.assign_preset(compliance_fmin=6.0, compliance_fmax=5.0)
         self.assertIn(
             "Set a valid compliance frequency window or clear one of its bounds.",
             self.window._run_preflight_messages(["beam"]),
         )
 
     def test_sector_preflight_requires_valid_width_and_declared_center(self) -> None:
-        self.window.compliance_sector_width.setValue(10.0)
+        self.assign_preset(compliance_sector_width=10.0)
 
         messages = self.window._validation_messages()
 
@@ -71,8 +65,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
     def test_run_preflight_reports_all_full_pipeline_blockers(self) -> None:
         missing_ffs = Path(self.temp_dir.name) / "missing.ffs"
         self.window._add_ffs_files([str(missing_ffs)])
-        self.window.shared_fmin.setValue(6.0)
-        self.window.shared_fmax.setValue(5.0)
+        self.assign_preset(shared_fmin=6.0, shared_fmax=5.0)
         self.app.processEvents()
 
         messages = self.window._run_preflight_messages(["beam", "extract", "plot", "vswr", "datasheet"])
@@ -344,8 +337,7 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.window._set_touchstone(str(root / "sample.s1p"))
         self.window._set_technical_data(str(root / "technical.xlsx"))
 
-        self.window.compliance_fmin.setValue(6.0)
-        self.window.compliance_fmax.setValue(5.0)
+        self.assign_preset(compliance_fmin=6.0, compliance_fmax=5.0)
         self.window.flush_derived_paths_refresh()
 
         stage_keys = studio_module.FULL_PIPELINE_STAGE_KEYS
@@ -358,13 +350,14 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertTrue(self.window.project_run_vswr_action.isEnabled())
         self.assertEqual(self.window.desk_run_action.text(), "Fix input")
         self.window.desk_run_action.click()
-        self.assertEqual(self.window.workflow_tabs.tabText(self.window.workflow_tabs.currentIndex()), "Overrides")
-        self.assertEqual(self.window.override_tabs.tabText(self.window.override_tabs.currentIndex()), "Processing")
+        self.assertEqual(self.window.desk_pages.currentIndex(), studio_module.DeskPage.PRESETS)
+        self.assertEqual(self.window.preset_editor.tabText(self.window.preset_editor.currentIndex()), "Processing")
         with mock.patch("antenna_toolkit_studio.QMessageBox.warning") as warning:
             self.window.run_full()
         self.assertIn(blockers[0], warning.call_args.args[2])
 
-        self.window.compliance_fmax.setValue(7.0)
+        self.window.preset_editor.compliance_fmax.setValue(7.0)
+        self.window.preset_save_button.click()
         self.window.flush_derived_paths_refresh()
         self.assertEqual(self.window._run_preflight_messages(stage_keys), [])
         self.assertTrue(self.window.project_run_full_action.isEnabled())
@@ -400,13 +393,12 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.window._set_radiation_frequency_selection([4.9, 6.0])
         self.window._set_touchstone(str(s2p_path))
         self.window._set_technical_data(str(technical_data_path))
-        self.window.pdf_metadata_author.setText("Pipeline Author")
-        self.window.adf_manufacturer.setText("Pipeline Maker")
+        self.assign_preset(
+            pdf_metadata_author="Pipeline Author", adf_manufacturer="Pipeline Maker",
+            compliance_fmin=4.9, compliance_fmax=6.1, compliance_sector_width=90.0,
+            compliance_sector_center=5.5,
+        )
         self.window.adf_model.setText("Pipeline Model")
-        self.window.compliance_fmin.setValue(4.9)
-        self.window.compliance_fmax.setValue(6.1)
-        self.window.compliance_sector_width.setValue(90.0)
-        self.window.compliance_sector_center.setValue(5.5)
         self.window.cartesian_figure_width.setValue(9.75)
         self.window.cartesian_figure_height.setValue(4.5)
         self.window.polar_figure_size.setValue(7.75)

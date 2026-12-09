@@ -311,16 +311,6 @@ class StudioRunMixin:
     def status(self, msg: str):
         self.statusBar().showMessage(msg, 4500)
 
-    def _frequency_window_is_valid(self) -> bool:
-        fmin = float(self.shared_fmin.value())
-        fmax = float(self.shared_fmax.value())
-        return fmin <= 0 or fmax > fmin
-
-    def _compliance_frequency_window_is_valid(self) -> bool:
-        fmin = float(self.compliance_fmin.value())
-        fmax = float(self.compliance_fmax.value())
-        return fmin <= 0 or fmax <= 0 or fmax > fmin
-
     def _missing_enabled_ffs(self) -> list[str]:
         return [path for path in self.selected_ffs() if not self._cached_path_exists(Path(path))]
 
@@ -329,6 +319,11 @@ class StudioRunMixin:
         cached = self._cache_get(cache_key)
         if cached is not None:
             return cached
+        if self.active_project_slug and self.project_active_preset and self.project_active_preset not in self.global_presets:
+            issues = [PreflightIssue("missing_preset", f"Choose a preset. '{self.project_active_preset}' is missing.")]
+            self._cache_set(cache_key, issues)
+            return issues
+        settings = self.current_preset_settings()
         enabled_ffs = self.selected_ffs()
         missing_ffs = self._missing_enabled_ffs()
         s2p = self.selected_s2p()
@@ -354,18 +349,22 @@ class StudioRunMixin:
             technical_data_display=display_workspace_path(technical_data) if technical_data else "",
             template_exists=self._cached_path_exists(template_path),
             template_display=display_workspace_path(template_path),
-            frequency_window_valid=self._frequency_window_is_valid(),
-            compliance_frequency_window_valid=self._compliance_frequency_window_is_valid(),
+            frequency_window_valid=settings.shared_fmin <= 0 or settings.shared_fmax > settings.shared_fmin,
+            compliance_frequency_window_valid=(
+                settings.compliance_fmin <= 0
+                or settings.compliance_fmax <= 0
+                or settings.compliance_fmax > settings.compliance_fmin
+            ),
             beam_output_exists=self._cached_path_exists(self.deduced_beam_output()),
             beam_stage_stale="plot" in stage_keys and "beam" not in stage_keys and self._stage_is_stale("beam"),
             extract_output_exists=self._cached_path_exists(self.deduced_extract_output()),
             extract_stage_stale=self._stage_is_stale("extract"),
             plot_output_exists=self._stage_output_exists("plot"),
             plot_stage_stale=self._stage_is_stale("plot"),
-            compliance_sector_width=self.compliance_sector_width.value(),
+            compliance_sector_width=settings.compliance_sector_width,
             compliance_sector_center_available=(
-                self.compliance_sector_center.value() > 0
-                or (self.compliance_fmin.value() > 0 and self.compliance_fmax.value() > 0)
+                settings.compliance_sector_center > 0
+                or (settings.compliance_fmin > 0 and settings.compliance_fmax > 0)
             ),
         )
         if "datasheet" in stage_keys and self._technical_sheet_override:
@@ -763,7 +762,9 @@ class StudioRunMixin:
     def build_extract_args(self) -> list[str] | None:
         if not self.active_project_slug:
             return None
-        if not self._frequency_window_is_valid():
+        settings = self.current_preset_settings()
+        fmin, fmax = settings.shared_fmin, settings.shared_fmax
+        if fmin > 0 and fmax <= fmin:
             return None
         ffs = [path for path in self.selected_ffs() if Path(path).exists()]
         s2p = self.selected_s2p()
@@ -774,16 +775,16 @@ class StudioRunMixin:
         args = [which_python(), "-u", SCRIPT_EXTRACT, str(self.deduced_extract_output())]
         args += ffs
         args += [
-            "--smooth", str(self.beam_smooth.value()),
-            "--theta-window", str(self.theta_window.value())
+            "--smooth", str(settings.smooth),
+            "--theta-window", str(settings.theta)
         ]
         if ffs:
             args += ["--beam-workbook", str(self.deduced_beam_output())]
         if s2p:
             args += ["--touchstone", s2p]
-        if self.shared_fmin.value() > 0 and self.shared_fmax.value() > self.shared_fmin.value():
-            args += ["--ffs-fmin", f"{self.shared_fmin.value()}", "--ffs-fmax", f"{self.shared_fmax.value()}"]
-            args += ["--touchstone-fmin", f"{self.shared_fmin.value()}", "--touchstone-fmax", f"{self.shared_fmax.value()}"]
+        if fmin > 0:
+            args += ["--ffs-fmin", str(fmin), "--ffs-fmax", str(fmax)]
+            args += ["--touchstone-fmin", str(fmin), "--touchstone-fmax", str(fmax)]
         return args
 
     def run_extract(self):

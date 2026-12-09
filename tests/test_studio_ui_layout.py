@@ -24,14 +24,15 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.assertTrue(self.window.preset_save_button.isEnabled())
         self.assertIn("Unsaved preset", self.window.preset_state_label.text())
         self.assertFalse(self.window.has_unsaved_project_changes())
-        self.window.beam_smooth.setValue(9)
+        self.window._assign_project_preset("Preset A")
         self.window.flush_derived_paths_refresh()
         self.assertEqual(self.window.project_save_state_indicator.text(), "Project has unsaved changes")
 
     def test_processing_columns_align_and_stack_without_large_gaps(self) -> None:
         self.window.show()
-        self.window._select_workflow_tab("Processing")
-        panel = self.window.processing_panel
+        self.window.desk_nav.button(DeskPage.PRESETS).click()
+        editor = self.window.preset_editor
+        panel = editor.processing_panel
         left, right = panel._cards
         frequency = left.layout().itemAt(0).widget()
         smoothing = left.layout().itemAt(1).widget()
@@ -46,23 +47,23 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
                 self.assertLess(left.y(), right.y())
                 self.assertEqual(left.width(), panel.width())
                 self.assertEqual(right.width(), panel.width())
-            self.assertEqual(self.window.override_tabs.currentWidget().horizontalScrollBar().maximum(), 0)
+            self.assertEqual(editor.currentWidget().horizontalScrollBar().maximum(), 0)
 
     def test_readiness_routes_from_presets_to_project_fields(self) -> None:
-        self.window.desk_nav.button(DeskPage.PRESETS).click()
+        self.assign_preset(datasheet_template="Missing template.pdf")
         self.window._focus_desk_issue("missing_template")
-        self.assertTrue(self.window.desk_nav.button(DeskPage.PROJECT).isChecked())
-        self.assertEqual(self.window.workflow_tabs.currentIndex(), 2)
-        self.assertEqual(self.window.override_tabs.tabText(self.window.override_tabs.currentIndex()), "PDF settings")
-        self.assertEqual(self.window.store.get("desk_override_tab_name"), "PDF settings")
+        self.assertTrue(self.window.desk_nav.button(DeskPage.PRESETS).isChecked())
+        self.assertEqual(self.window.preset_editor.tabText(self.window.preset_editor.currentIndex()), "PDF settings")
+        self.assertEqual(self.window.store.get("desk_preset_tab_name"), "PDF settings")
 
         self.window._focus_desk_issue("invalid_technical_data_sheet")
         document = self.window.workflow_tabs.currentWidget()
         self.assertTrue(document.isAncestorOf(self.window.technical_sheet_combo))
         self.assertNotIn("Datasheet output", [label.text() for label in document.findChildren(QLabel)])
 
-    def test_setup_restores_legacy_plot_style_under_overrides(self) -> None:
-        self.window.store.set("desk_setup_tab_name", "Plot style")
+    def test_setup_restores_legacy_preset_page(self) -> None:
+        self.window.store.set("desk_setup_tab_name", "Overrides")
+        self.window.store.set("desk_override_tab_name", "Plot style")
         self.window.store.set("desk_setup_section", "Presets")
         root = Path(self.temp_dir.name)
         with (
@@ -76,8 +77,8 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
             self.assertEqual(reopened.desk_pages.currentIndex(), DeskPage.PRESETS)
             self.assertTrue(reopened.desk_nav.button(DeskPage.PRESETS).isChecked())
             reopened.desk_nav.button(DeskPage.PROJECT).click()
-            self.assertEqual(reopened.workflow_tabs.currentIndex(), 2)
-            self.assertEqual(reopened.override_tabs.tabText(reopened.override_tabs.currentIndex()), "Plot style")
+            self.assertEqual(reopened.workflow_tabs.currentIndex(), 1)
+            self.assertEqual(reopened.preset_editor.tabText(reopened.preset_editor.currentIndex()), "Plot style")
             self.assertEqual(reopened.store.get("desk_setup_section"), "Project")
             reopened.desk_nav.button(DeskPage.PRESETS).click()
             reopened.preset_editor.setCurrentIndex(3)
@@ -108,24 +109,24 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.assertEqual(self.window.project_save_state_indicator.diff_items(), [])
 
     def test_project_unsaved_indicator_lists_changed_setting(self) -> None:
-        self.window.beam_smooth.setValue(self.window.beam_smooth.value() + 1)
+        self.assign_preset(smooth=11)
         self.window.flush_derived_paths_refresh()
 
         diff_items = self.window.project_save_state_indicator.diff_items()
-        self.assertTrue(any(item.startswith("Beam smoothing:") for item in diff_items))
+        self.assertTrue(any(item.startswith("Assigned preset:") for item in diff_items))
 
     def test_style_color_selectors_share_palette_with_previews(self) -> None:
         selectors = [
-            self.window.plot_grid,
-            self.window.plot_line1,
-            self.window.plot_line2,
-            self.window.polar_azimuth_line1.color_selector,
-            self.window.polar_azimuth_line2.color_selector,
-            self.window.polar_elevation_line1.color_selector,
-            self.window.polar_elevation_line2.color_selector,
-            self.window.beamwidth_3db_color,
-            self.window.beamwidth_6db_color,
-            self.window.beamwidth_10db_color,
+            self.window.preset_editor.plot_grid,
+            self.window.preset_editor.plot_line1,
+            self.window.preset_editor.plot_line2,
+            self.window.preset_editor.polar_azimuth_line1.color_selector,
+            self.window.preset_editor.polar_azimuth_line2.color_selector,
+            self.window.preset_editor.polar_elevation_line1.color_selector,
+            self.window.preset_editor.polar_elevation_line2.color_selector,
+            self.window.preset_editor.beamwidth_3db_color,
+            self.window.preset_editor.beamwidth_6db_color,
+            self.window.preset_editor.beamwidth_10db_color,
         ]
         expected_colors = [color for _name, color in DEFAULT_COLOR_OPTIONS]
 
@@ -175,14 +176,14 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.assertEqual(refresh.call_count, 1)
 
     def test_helper_buttons_are_not_tab_stops(self) -> None:
-        beam_field = next(field for field in self.window.findChildren(StepperField) if field.spinbox is self.window.beam_smooth)
+        beam_field = next(field for field in self.window.findChildren(StepperField) if field.spinbox is self.window.preset_editor.beam_smooth)
         self.assertEqual(beam_field.minus.focusPolicy(), Qt.NoFocus)
         self.assertEqual(beam_field.plus.focusPolicy(), Qt.NoFocus)
         self.assertIs(beam_field.focusProxy(), beam_field.spinbox)
 
-        self.assertEqual(self.window.plot_grid.prev_btn.focusPolicy(), Qt.NoFocus)
-        self.assertEqual(self.window.plot_grid.next_btn.focusPolicy(), Qt.NoFocus)
-        self.assertIs(self.window.plot_grid.focusProxy(), self.window.plot_grid.combo)
+        self.assertEqual(self.window.preset_editor.plot_grid.prev_btn.focusPolicy(), Qt.NoFocus)
+        self.assertEqual(self.window.preset_editor.plot_grid.next_btn.focusPolicy(), Qt.NoFocus)
+        self.assertIs(self.window.preset_editor.plot_grid.focusProxy(), self.window.preset_editor.plot_grid.combo)
 
     def test_restore_geometry_uses_saved_window_size(self) -> None:
         self.window.store.set("window_width", 1234)

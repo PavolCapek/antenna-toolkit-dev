@@ -53,6 +53,12 @@ class StudioDirtyStateBase(unittest.TestCase):
         self.window.refresh_project_list(select_slug=self.project.slug)
         self.app.processEvents()
 
+    def assign_preset(self, name="Test preset", **values) -> None:
+        self.window.preset_store.save_preset(name, values)
+        self.window.global_presets[name] = values
+        self.window.refresh_preset_list(select_name=name, reload=True)
+        self.window._assign_project_preset(name)
+
     def tearDown(self) -> None:
         with mock.patch("antenna_toolkit_studio.QMessageBox.question", return_value=QMessageBox.Discard):
             self.window.close()

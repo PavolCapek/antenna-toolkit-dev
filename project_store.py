@@ -21,7 +21,7 @@ from path_utils import (
 PROJECTS_DIRNAME = "Projects"
 PROJECT_FILE_NAME = "project.json"
 logger = logging.getLogger(__name__)
-CURRENT_PROJECT_SCHEMA_VERSION = 8
+CURRENT_PROJECT_SCHEMA_VERSION = 9
 BUNDLE_MAX_FILES = 5_000
 BUNDLE_MAX_MEMBER_SIZE = 512 * 1024 * 1024
 BUNDLE_MAX_TOTAL_SIZE = 2 * 1024 * 1024 * 1024
@@ -319,14 +319,22 @@ class ProjectStore:
         self.save_project(duplicate)
         return duplicate
 
-    def export_project_bundle(self, slug: str, bundle_path: Path) -> Path:
+    def export_project_bundle(
+        self, slug: str, bundle_path: Path, *, preset_values: dict[str, Any] | None = None,
+    ) -> Path:
         project = self.load_project(slug)
         project_dir = project.project_dir(self.root)
         bundle_path.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for path in project_dir.rglob("*"):
                 if path.is_file():
-                    archive.write(path, arcname=f"{project.slug}/{path.relative_to(project_dir).as_posix()}")
+                    relative = path.relative_to(project_dir).as_posix()
+                    arcname = f"{project.slug}/{relative}"
+                    if relative == PROJECT_FILE_NAME and project.active_preset and preset_values is not None:
+                        project.presets = {project.active_preset: preset_values}
+                        archive.writestr(arcname, json.dumps(project.to_dict(), indent=2))
+                    else:
+                        archive.write(path, arcname=arcname)
         return bundle_path
 
     def import_project_bundle(self, bundle_path: Path) -> ProjectRecord:

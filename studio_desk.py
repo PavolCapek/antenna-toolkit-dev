@@ -33,6 +33,11 @@ class DeskPage(IntEnum):
     PRESETS = 3
 
 
+def datasheet_template_label(filename: str) -> str:
+    stem = Path(filename).stem.replace("_", " ").replace("-", " ")
+    return " ".join(stem.split()) or filename or "Template"
+
+
 def heading(text: str, *, page: bool = False) -> QLabel:
     label = QLabel(text)
     label.setObjectName("deskTitle" if page else "deskSection")
@@ -233,7 +238,7 @@ class GenerationDeskMixin:
         title_block.addWidget(heading("Project setup", page=True))
         title_block.addWidget(self.project_name)
         setup_header.addLayout(title_block, 1)
-        self.desk_apply_preset = QPushButton("Apply preset…")
+        self.desk_apply_preset = QPushButton("Use preset…")
         self.desk_apply_preset.clicked.connect(self._choose_and_apply_preset)
         setup_header.addWidget(self.desk_apply_preset)
         setup_header.addWidget(self.project_save_button)
@@ -307,20 +312,24 @@ class GenerationDeskMixin:
     def _focus_desk_issue(self, code: str) -> None:
         if code == "missing_project":
             self.create_project()
+        elif code == "missing_preset":
+            self._show_inputs_tab()
+            self._choose_and_apply_preset()
         elif code == "missing_template":
-            self._select_workflow_tab("PDF settings")
-            self.datasheet_template_combo.setFocus()
+            if self._show_project_preset("PDF settings"):
+                self.preset_editor.datasheet_template_combo.setFocus()
         elif code == "invalid_technical_data_sheet":
             self._show_document_tab()
             self.technical_sheet_combo.setFocus()
         elif code.startswith(("invalid_frequency", "invalid_compliance", "missing_compliance")):
-            self._show_processing_tab()
-            field = {
-                "invalid_frequency_window": self.shared_fmin,
-                "invalid_compliance_sector_width": self.compliance_sector_width,
-                "missing_compliance_sector_center": self.compliance_sector_center,
-            }.get(code, self.compliance_fmin)
-            field.setFocus()
+            if self._show_project_preset("Processing"):
+                editor = self.preset_editor
+                field = {
+                    "invalid_frequency_window": editor.shared_fmin,
+                    "invalid_compliance_sector_width": editor.compliance_sector_width,
+                    "missing_compliance_sector_center": editor.compliance_sector_center,
+                }.get(code, editor.compliance_fmin)
+                field.setFocus()
         else:
             self._show_inputs_tab()
             if code == "google_sheet_auth_required":
@@ -466,7 +475,8 @@ class GenerationDeskMixin:
         manual_steps = self._desk_manual_steps if same_project else []
         run_steps = self._desk_run_plan if pdf_job else manual_steps
         self.desk_generate_project.setText(
-            f"{self.active_project_name}  ·  {self.datasheet_template_combo.currentText()}" if has_project else ""
+            f"{self.active_project_name}  ·  {datasheet_template_label(self.selected_datasheet_template_name())}"
+            if has_project else ""
         )
         failed = next(
             (key for key in reversed(DATASHEET_STAGES) if key in plan and self._stage_state(key).get("status") == "failed"),
@@ -695,9 +705,12 @@ class GenerationDeskMixin:
         issues = self._run_preflight_issues(list(plan) or ["datasheet"])
         active = self.studio_run_active()
         self.desk_new_project.setVisible(not self.active_project_slug)
-        self.desk_apply_preset.setEnabled(bool(self.active_project_slug and self.global_presets and not active))
+        self.desk_apply_preset.setEnabled(bool(self.active_project_slug and not active))
         self.desk_sources.setEnabled(bool(self.active_project_slug and not active))
-        self.desk_active_preset.setText(self.project_active_preset or "No shared preset applied")
+        preset = self.project_active_preset
+        self.desk_active_preset.setText(
+            f"{preset} (missing)" if preset and preset not in self.global_presets else (preset or "Built-in defaults")
+        )
         self._refresh_desk_sources(issues)
         self._refresh_desk_generate(plan, issues, active)
         self._refresh_desk_outputs(bool(plan or issues))

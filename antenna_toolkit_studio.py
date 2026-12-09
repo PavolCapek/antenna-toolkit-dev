@@ -51,7 +51,10 @@ from pipeline.stages import (
     stage_tool_versions,
 )
 from pipeline.versions import DATASHEET_RENDER_VERSION, PLOT_ASSET_STYLE_VERSION, VSWR_ASSET_STYLE_VERSION
-from studio_desk import DeskPage, FrequencyList, GenerationDeskMixin, detail, heading, panel as desk_panel, set_row, table
+from studio_desk import (
+    DeskPage, FrequencyList, GenerationDeskMixin, datasheet_template_label,
+    detail, heading, panel as desk_panel, set_row, table,
+)
 from studio_run import StudioRunMixin
 from studio_runtime import (
     FULL_PIPELINE_STAGE_KEYS,
@@ -786,10 +789,10 @@ class ProjectDialog(QDialog):
         form.addRow("Output folder", folder)
         self.preset_field = QComboBox()
         if starting_presets is not None:
-            self.preset_field.addItem("Project defaults", "")
+            self.preset_field.addItem("Built-in defaults", "")
             for preset in starting_presets:
                 self.preset_field.addItem(preset, preset)
-            form.addRow("Starting settings", self.preset_field)
+            form.addRow("Preset", self.preset_field)
         layout.addLayout(form)
 
         note = QLabel(
@@ -1102,7 +1105,7 @@ class HelpWindow(QWidget):
         workspace_note = QLabel(
             "1. Create or select a project.\n"
             "2. Open Project in the sidebar and add the far-field, Touchstone, and Technical data sources.\n"
-            "3. Choose a PDF template and radiation frequencies under Document.\n"
+            "3. Choose a preset for the project and select the radiation frequencies under Document.\n"
             "4. Open Generate to see which steps are needed and select Generate PDF.\n"
             "5. Review the finished PDF or open related files from Output files."
         )
@@ -1146,14 +1149,63 @@ class HelpWindow(QWidget):
         super().closeEvent(event)
 
 
-class ReusableSettingsForms:
-    """Shared forms for the effective project settings and an independent preset draft."""
+def make_scroll_page(layouts: list[QVBoxLayout]) -> tuple[QScrollArea, QWidget, QVBoxLayout]:
+    content = QWidget()
+    layout = QVBoxLayout(content)
+    layouts.append(layout)
+    layout.setContentsMargins(0, 6, 0, 0)
+    layout.setSpacing(14)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    scroll.setWidget(content)
+    return scroll, content, layout
 
-    def _build_reusable_settings_pages(self, tabs: QTabWidget) -> None:
-        processing_scroll, _, processing_lay = self._make_scroll_page()
-        ranges_scroll, _, ranges_lay = self._make_scroll_page()
-        style_scroll, _, style_lay = self._make_scroll_page()
-        pdf_scroll, _, pdf_lay = self._make_scroll_page()
+class PresetDraftStore:
+    """In-memory values for widget bindings while a shared preset is being edited."""
+
+    def __init__(self, changed):
+        self._values: dict[str, object] = {}
+        self._changed = changed
+
+    def get(self, key: str, default=None):
+        return self._values.get(key, default)
+
+    def set(self, key: str, value: object) -> None:
+        if self._values.get(key) != value:
+            self._values[key] = value
+            self._changed()
+
+
+class PresetEditor(QTabWidget):
+    edited = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setDocumentMode(True)
+        self._scroll_page_layouts = []
+        self.store = PresetDraftStore(self.edited.emit)
+        self._build_settings_pages()
+
+    def apply_preset_values(self, values: dict[str, object]) -> None:
+        self._apply_preset_values_unchecked(values)
+        self.edited.emit()
+
+    def load(self, values: dict[str, object]) -> None:
+        with QSignalBlocker(self):
+            self._apply_preset_values_unchecked(PresetSettings.from_mapping(values).to_dict())
+
+    def values(self) -> dict[str, object]:
+        values = self.collect_preset_values()
+        values.pop("adf_model")
+        return values
+
+    def _build_settings_pages(self) -> None:
+        processing_scroll, _, processing_lay = make_scroll_page(self._scroll_page_layouts)
+        ranges_scroll, _, ranges_lay = make_scroll_page(self._scroll_page_layouts)
+        style_scroll, _, style_lay = make_scroll_page(self._scroll_page_layouts)
+        pdf_scroll, _, pdf_lay = make_scroll_page(self._scroll_page_layouts)
 
         self.beam_smooth = NoWheelSpinBox(); self.beam_smooth.setRange(1, 99); self.beam_smooth.setValue(int(self.store.get("smooth", 5))); self.beam_smooth.valueChanged.connect(lambda v: self.store.set("smooth", int(v)))
         self.theta_window = TrimmedDoubleSpinBox(); self.theta_window.setRange(0.0, 90.0); self.theta_window.setDecimals(6); self.theta_window.setSingleStep(0.5); self.theta_window.setValue(float(self.store.get("theta", 8.0))); self.theta_window.valueChanged.connect(lambda v: self.store.set("theta", float(v)))
@@ -1506,7 +1558,7 @@ class ReusableSettingsForms:
             (style_scroll, "Plot style"),
             (pdf_scroll, "PDF settings"),
         ):
-            tabs.addTab(page, title)
+            self.addTab(page, title)
 
     @staticmethod
     def _settings_column(*cards: QWidget) -> QWidget:
@@ -1518,24 +1570,6 @@ class ReusableSettingsForms:
             layout.addWidget(card)
         layout.addStretch(1)
         return column
-
-    def _make_scroll_page(self) -> tuple[QScrollArea, QWidget, QVBoxLayout]:
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        self._scroll_page_layouts.append(layout)
-        layout.setContentsMargins(0, 6, 0, 0)
-        layout.setSpacing(14)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        scroll.setWidget(content)
-        return scroll, content, layout
-
-    def _datasheet_template_label(self, filename: str) -> str:
-        stem = Path(str(filename or "")).stem.strip()
-        label = stem.replace("_", " ").replace("-", " ").strip()
-        return " ".join(label.split()) or str(filename or "Template")
 
     def _datasheet_template_options(self) -> list[tuple[str, Path]]:
         templates: list[Path] = []
@@ -1560,10 +1594,10 @@ class ReusableSettingsForms:
         self.datasheet_template_combo.blockSignals(True)
         self.datasheet_template_combo.clear()
         for filename, _path in options:
-            self.datasheet_template_combo.addItem(self._datasheet_template_label(filename), filename)
+            self.datasheet_template_combo.addItem(datasheet_template_label(filename), filename)
         index = self.datasheet_template_combo.findData(current_name)
         if index < 0 and current_name:
-            self.datasheet_template_combo.addItem(f"{self._datasheet_template_label(current_name)} (missing)", current_name)
+            self.datasheet_template_combo.addItem(f"{datasheet_template_label(current_name)} (missing)", current_name)
             index = self.datasheet_template_combo.count() - 1
         elif index < 0 and self.datasheet_template_combo.count():
             index = 0
@@ -1576,13 +1610,6 @@ class ReusableSettingsForms:
             return DEFAULT_DATASHEET_TEMPLATE_NAME
         value = self.datasheet_template_combo.currentData()
         return str(value or "").strip() or DEFAULT_DATASHEET_TEMPLATE_NAME
-
-    def selected_datasheet_template_path(self) -> Path:
-        selected_name = self.selected_datasheet_template_name()
-        for filename, path in self._datasheet_template_options():
-            if filename == selected_name:
-                return path
-        return (DATASHEET_TEMPLATE_DIR / selected_name).resolve()
 
     def on_datasheet_template_selected(self, *_args) -> None:
         self.store.set("datasheet_template", self.selected_datasheet_template_name())
@@ -1746,47 +1773,7 @@ class ReusableSettingsForms:
         if "angle" in values: self.angle_step.setValue(int(values["angle"]))
         if "clip" in values: self.clip_db.setValue(float(values["clip"]))
 
-class PresetDraftStore:
-    """In-memory values for widget bindings while a shared preset is being edited."""
-
-    def __init__(self, changed):
-        self._values: dict[str, object] = {}
-        self._changed = changed
-
-    def get(self, key: str, default=None):
-        return self._values.get(key, default)
-
-    def set(self, key: str, value: object) -> None:
-        if self._values.get(key) != value:
-            self._values[key] = value
-            self._changed()
-
-
-class PresetEditor(ReusableSettingsForms, QTabWidget):
-    edited = Signal()
-
-    def __init__(self):
-        super().__init__()
-        self.setDocumentMode(True)
-        self._scroll_page_layouts = []
-        self.store = PresetDraftStore(self.edited.emit)
-        self._build_reusable_settings_pages(self)
-
-    def apply_preset_values(self, values: dict[str, object]) -> None:
-        self._apply_preset_values_unchecked(values)
-        self.edited.emit()
-
-    def load(self, values: dict[str, object]) -> None:
-        with QSignalBlocker(self):
-            self._apply_preset_values_unchecked(PresetSettings.from_mapping(values).to_dict())
-
-    def values(self) -> dict[str, object]:
-        values = self.collect_preset_values()
-        values.pop("adf_model")
-        return values
-
-
-class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForms, QMainWindow):
+class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
@@ -1796,7 +1783,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self.proc = Proc(self)
         self._closing_app = False
         self._loading_project = False
-        self._applying_preset_values = False
         self._suppress_ffs_item_change = False
         self._project_radiation_frequencies: list[float] | None = None
         self._ffs_frequency_cache: dict[str, tuple[int, int, list[float]]] = {}
@@ -1821,7 +1807,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self._live_stage_progress_current = 0
         self._live_stage_progress_total = 0
         self._live_stage_progress_label = ""
-        self._loaded_project_schema_version = CURRENT_PROJECT_SCHEMA_VERSION
         self._saved_project_signature = ""
         self._reverting_project_selection = False
         self._suppress_project_selection_prompt = False
@@ -1830,7 +1815,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self.preset_store = PresetFileStore(preset_storage_dir(STATE_FILE), legacy_preset_storage_dirs(STATE_FILE))
         self.global_presets: dict[str, dict[str, object]] = self.preset_store.migrate_from_state(self.store)
         self.project_active_preset = ""
-        self.project_legacy_presets: dict[str, dict[str, Any]] = {}
         self.project_run_state: dict[str, object] = {}
         self._compact_layout = False
         self._scroll_page_layouts: list[QVBoxLayout] = []
@@ -1928,10 +1912,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self.workflow_tabs.setObjectName("workflowTabs")
         self.workflow_tabs.setDocumentMode(True)
         self.workflow_tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        run_scroll, _run_page, run_lay = self._make_scroll_page()
-        inputs_scroll, _inputs_page, inputs_lay = self._make_scroll_page()
-        document_scroll, _document_page, document_lay = self._make_scroll_page()
-        output_scroll, _output_page, output_lay = self._make_scroll_page()
+        run_scroll, _run_page, run_lay = make_scroll_page(self._scroll_page_layouts)
+        inputs_scroll, _inputs_page, inputs_lay = make_scroll_page(self._scroll_page_layouts)
+        document_scroll, _document_page, document_lay = make_scroll_page(self._scroll_page_layouts)
+        output_scroll, _output_page, output_lay = make_scroll_page(self._scroll_page_layouts)
         self.build_desk_generate(run_lay)
         run_lay.addStretch(1)
         self.build_desk_outputs(output_lay)
@@ -1955,9 +1939,9 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self.preset_save_button.setObjectName("primaryButton")
         self.preset_save_button.clicked.connect(self.save_preset)
         preset_bar.addWidget(self.preset_save_button)
-        self.preset_apply_button = QPushButton("Apply to project…")
+        self.preset_apply_button = QPushButton("Use in project…")
         self.preset_apply_button.clicked.connect(self.preview_and_apply_preset)
-        self.preset_apply_button.setToolTip("Preview and apply the last saved version of this preset.")
+        self.preset_apply_button.setToolTip("Preview and link the saved preset to the active project.")
         preset_bar.addWidget(self.preset_apply_button)
         self.preset_state_label = QLabel()
         self.preset_state_label.setObjectName("helper")
@@ -1967,7 +1951,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self.preset_more_button.setText("Preset actions")
         self.preset_more_button.setPopupMode(QToolButton.InstantPopup)
         self.preset_more_menu = QMenu(self.preset_more_button)
-        self.preset_new_action = self.preset_more_menu.addAction("Save project settings as preset…", self.create_preset)
+        self.preset_new_action = self.preset_more_menu.addAction("New preset from defaults…", self.create_preset)
+        self.preset_duplicate_action = self.preset_more_menu.addAction("Duplicate preset…", self.duplicate_preset)
         self.preset_rename_action = self.preset_more_menu.addAction("Rename preset", self.rename_preset)
         self.preset_delete_action = self.preset_more_menu.addAction("Delete preset", self.delete_preset)
         self.preset_more_menu.addSeparator()
@@ -2136,7 +2121,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         for label in self.desk_source_checks:
             aside_layout.addWidget(label)
         self.desk_active_preset = detail()
-        aside_layout.addWidget(heading("Last applied preset"))
+        aside_layout.addWidget(heading("Assigned preset"))
         aside_layout.addWidget(self.desk_active_preset)
         aside_layout.addStretch(1)
         inputs_panel.set_cards(inputs_left, source_aside)
@@ -2161,13 +2146,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         document_lay.addWidget(radiation_card)
         document_lay.addStretch(1)
 
-        self.override_tabs = QTabWidget()
-        self.override_tabs.setObjectName("overrideTabs")
-        self.override_tabs.setDocumentMode(True)
-        self._build_reusable_settings_pages(self.override_tabs)
         self.workflow_tabs.addTab(inputs_scroll, "Sources")
         self.workflow_tabs.addTab(document_scroll, "Document")
-        self.workflow_tabs.addTab(self.override_tabs, "Overrides")
         self.build_desk_shell(root_lay, run_scroll, output_scroll)
         self.setCentralWidget(root)
 
@@ -2177,7 +2157,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self._set_console_visible(False, persist=False)
         self._set_help_visible(False, persist=False)
 
-        self._bind_project_persistence()
+        self.adf_model.textChanged.connect(self.on_project_configuration_changed)
         self.refresh_preset_list(select_name=self.store.get("desk_selected_preset", ""))
         self._sync_theme_selector()
         self._sync_console_toggle()
@@ -2198,16 +2178,14 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             legacy = ("Sources", "Document", "Processing", "Plot style")
             index = self.store.get("desk_setup_tab", 0)
             tab_name = legacy[index] if isinstance(index, int) and 0 <= index < len(legacy) else "Sources"
-        if not self._select_tab(self.workflow_tabs, tab_name) and self._select_tab(self.override_tabs, tab_name):
-            self._select_tab(self.workflow_tabs, "Overrides")
-        else:
-            self._select_tab(self.override_tabs, self.store.get("desk_override_tab_name", "Processing"))
-        self._select_tab(self.preset_editor, self.store.get("desk_preset_tab_name", "Processing"))
+        if not self._select_tab(self.workflow_tabs, tab_name):
+            self._select_tab(self.workflow_tabs, "Document")
+        preset_tab = self.store.get("desk_preset_tab_name", self.store.get("desk_override_tab_name", "Processing"))
+        self._select_tab(self.preset_editor, preset_tab)
         if self.store.get("desk_setup_section") == "Presets":
             self.desk_pages.setCurrentIndex(DeskPage.PRESETS)
         for tabs, key in (
             (self.workflow_tabs, "desk_setup_tab_name"),
-            (self.override_tabs, "desk_override_tab_name"),
             (self.preset_editor, "desk_preset_tab_name"),
         ):
             tabs.tabBar().setDrawBase(False)
@@ -2216,19 +2194,25 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             )
 
     def _select_workflow_tab(self, title: str) -> None:
-        if self._select_tab(self.override_tabs, title):
-            title = "Overrides"
         if self._select_tab(self.workflow_tabs, title):
             self._show_desk_page(DeskPage.PROJECT)
 
     def _show_inputs_tab(self) -> None:
         self._select_workflow_tab("Sources")
 
-    def _show_processing_tab(self) -> None:
-        self._select_workflow_tab("Processing")
-
     def _show_document_tab(self) -> None:
         self._select_workflow_tab("Document")
+
+    def _show_project_preset(self, tab: str) -> bool:
+        self._show_desk_page(DeskPage.PRESETS)
+        name = self.project_active_preset
+        if not name or name not in self.global_presets:
+            self.preset_more_button.setFocus()
+            return False
+        self.preset_combo.setCurrentIndex(self.preset_combo.findData(name))
+        if self._preset_editor_name != name:
+            return False
+        return self._select_tab(self.preset_editor, tab)
 
     def _update_google_credentials_button_state(self) -> None:
         ready = self.google_sheets_auth_configured()
@@ -2323,81 +2307,18 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self.active_project_slug = ""
         self.active_project_name = ""
         self.project_active_preset = ""
-        self.project_legacy_presets = {}
         self._project_radiation_frequencies = None
         self.project_run_state = {}
         self._saved_project_signature = ""
         self._pending_stage_keys = []
         self._current_stage_key = ""
         self._clear_live_run_progress()
-        self._loaded_project_schema_version = CURRENT_PROJECT_SCHEMA_VERSION
         self.ffs_list.clear()
         self.s2p_field.clear()
         self.technical_data_field.clear()
         self.technical_data_mode.setCurrentIndex(0)
         self._technical_sheet_override = ""
-        self.beam_smooth.setValue(5)
-        self.theta_window.setValue(8.0)
-        self.adf_manufacturer.clear()
         self.adf_model.clear()
-        self.plot_smooth.setValue(5)
-        self.shared_xstep.setValue(0.2)
-        self.shared_fmin.setValue(0.0)
-        self.shared_fmax.setValue(0.0)
-        self.shared_xlog.setChecked(False)
-        self.gain_ymin.setValue(0.0)
-        self.gain_ymax.setValue(0.0)
-        self.gain_y_step.setValue(0.0)
-        self.beamwidth_ymin.setValue(0.0)
-        self.beamwidth_ymax.setValue(0.0)
-        self.beamwidth_y_step.setValue(0.0)
-        self.beam_eff_ymin.setValue(0.0)
-        self.beam_eff_ymax.setValue(0.0)
-        self.beam_eff_y_step.setValue(0.0)
-        self.vswr_ymin.setValue(1.0)
-        self.vswr_ymax.setValue(10.0)
-        self.vswr_ystep.setValue(1.0)
-        self.vswr_smooth.setValue(5)
-        self.compliance_fmin.setValue(0.0)
-        self.compliance_fmax.setValue(0.0)
-        self.compliance_omit_angle_range.setText("180-180")
-        self.compliance_sector_width.setValue(0.0)
-        self.compliance_sector_center.setValue(0.0)
-        self.plot_grid.set_color(DEFAULT_GRID_COLOR, persist=False)
-        self.cartesian_grid_line_width.setValue(0.9)
-        self.polar_grid_line_width.setValue(0.9)
-        self.cartesian_line_width.setValue(2.0)
-        self.cartesian_figure_width.setValue(12.0)
-        self.cartesian_figure_height.setValue(5.04)
-        self.polar_figure_size.setValue(9.0)
-        self.polar_line_width.setValue(2.0)
-        self.cartesian_font_size.setValue(10.5)
-        self.polar_font_size.setValue(10.5)
-        self.cartesian_legend_font_size.setValue(10.5)
-        self.polar_legend_font_size.setValue(10.5)
-        self.plot_line1.set_color(DEFAULT_LINE_COLORS[0][1], persist=False)
-        self.plot_line2.set_color(DEFAULT_LINE_COLORS[1][1], persist=False)
-        self.polar_azimuth_line1.set_color(DEFAULT_LINE_COLORS[0][1], persist=False)
-        self.polar_azimuth_line1.set_style("solid", persist=False)
-        self.polar_azimuth_line2.set_color(DEFAULT_LINE_COLORS[1][1], persist=False)
-        self.polar_azimuth_line2.set_style("solid", persist=False)
-        self.polar_elevation_line1.set_color(DEFAULT_LINE_COLORS[0][1], persist=False)
-        self.polar_elevation_line1.set_style("dashed", persist=False)
-        self.polar_elevation_line2.set_color(DEFAULT_LINE_COLORS[1][1], persist=False)
-        self.polar_elevation_line2.set_style("dashed", persist=False)
-        self.beamwidth_3db_color.set_color(DEFAULT_BEAMWIDTH_DB_COLORS[0][1], persist=False)
-        self.beamwidth_6db_color.set_color(DEFAULT_BEAMWIDTH_DB_COLORS[1][1], persist=False)
-        self.beamwidth_10db_color.set_color(DEFAULT_BEAMWIDTH_DB_COLORS[2][1], persist=False)
-        self.gain_legend_labels.clear()
-        self.beamwidth_legend_labels.clear()
-        self.beam_eff_legend_labels.clear()
-        self.vswr_legend_labels.clear()
-        self.refresh_datasheet_template_options(DEFAULT_DATASHEET_TEMPLATE_NAME)
-        self.store.set("datasheet_template", self.selected_datasheet_template_name())
-        self.pdf_metadata_author.setText(DEFAULT_PDF_METADATA_AUTHOR)
-        self.rings.setText("0,-7.5,-15,-22.5,-30")
-        self.angle_step.setValue(30)
-        self.clip_db.setValue(-30.0)
         self.project_combo.blockSignals(True)
         self.project_combo.setCurrentIndex(0)
         self.project_combo.blockSignals(False)
@@ -2405,9 +2326,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             self.store.set("active_project", "")
         self._loading_project = False
         self.refresh_derived_paths()
-
-    def _default_project_settings(self) -> dict[str, object]:
-        return default_preset_settings()
 
     def _project_signature(self, project: ProjectRecord | None = None) -> str:
         project = project or self.current_project()
@@ -2432,7 +2350,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
 
     def _normalized_preset_values(self, values: dict[str, object] | None) -> dict[str, object]:
         coerced = PresetSettings.from_mapping(values if isinstance(values, dict) else {}).to_dict()
-        defaults = self._default_project_settings()
+        defaults = default_preset_settings()
         for key, value in coerced.items():
             if key.endswith("_color") or key.startswith("plot_line_") or key == "grid_color":
                 color = QColor(str(value))
@@ -2580,7 +2498,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             ("touchstone_file", "Touchstone file"),
             ("technical_data_file", "Technical Data source"),
             ("technical_data_sheet", "Technical data sheet"),
-            ("active_preset", "Last applied preset"),
+            ("active_preset", "Assigned preset"),
             ("radiation_pattern_frequencies_ghz", "Radiation frequencies"),
         ):
             if before.get(key) != after.get(key):
@@ -2592,7 +2510,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         return self._limited_diff_items(items)
 
     def _mark_project_dirty(self) -> None:
-        if self._loading_project or self._applying_preset_values or not self.active_project_slug:
+        if self._loading_project or not self.active_project_slug:
             return
         self.refresh_derived_paths()
 
@@ -2736,16 +2654,15 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             layout.setSpacing(int(metrics["card_spacing"]))
             card.body.setSpacing(int(metrics["card_body_spacing"]))
         panel_gap = int(metrics["panel_gap"])
-        for forms in (self, self.preset_editor):
-            for panel, min_width in (
-                (forms.processing_panel, max(350, int(metrics["processing_panel_min_card_width"]))),
-                (forms.ranges_panel, int(metrics["ranges_panel_min_card_width"])),
-                (forms.colors_panel, int(metrics["colors_panel_min_card_width"])),
-            ):
-                panel.min_card_width = min_width
-                panel.grid.setHorizontalSpacing(panel_gap)
-                panel.grid.setVerticalSpacing(panel_gap)
-                panel.refresh_layout(force=True)
+        for panel, min_width in (
+            (self.preset_editor.processing_panel, max(350, int(metrics["processing_panel_min_card_width"]))),
+            (self.preset_editor.ranges_panel, int(metrics["ranges_panel_min_card_width"])),
+            (self.preset_editor.colors_panel, int(metrics["colors_panel_min_card_width"])),
+        ):
+            panel.min_card_width = min_width
+            panel.grid.setHorizontalSpacing(panel_gap)
+            panel.grid.setVerticalSpacing(panel_gap)
+            panel.refresh_layout(force=True)
         self.inputs_panel.main_min_width = int(metrics["inputs_main_min_width"])
         self.inputs_panel.side_width = int(metrics["inputs_side_width"])
         self.inputs_panel.grid.setHorizontalSpacing(panel_gap)
@@ -2841,9 +2758,9 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
                 QTableWidget { background: %(input_bg)s; border: 1px solid %(card_border)s; border-radius: 6px; outline: 0; }
                 QTableWidget::item { border-bottom: 1px solid %(card_border)s; padding: 3px 6px; }
                 QHeaderView::section { color: %(title_color)s; background: %(button_bg)s; border: none; padding: 6px; font-weight: 600; }
-                #workflowTabs QTabBar::tab, #overrideTabs QTabBar::tab, #presetEditor QTabBar::tab { background: transparent; border: 0; border-radius: 0; padding: 6px 12px; min-width: 0; }
-                #workflowTabs QTabBar::tab:selected, #overrideTabs QTabBar::tab:selected, #presetEditor QTabBar::tab:selected { border-bottom: 2px solid %(primary_bg)s; color: %(title_color)s; }
-                #workflowTabs QTabBar::tab:hover, #overrideTabs QTabBar::tab:hover, #presetEditor QTabBar::tab:hover { background: %(button_hover)s; }
+                #workflowTabs QTabBar::tab, #presetEditor QTabBar::tab { background: transparent; border: 0; border-radius: 0; padding: 6px 12px; min-width: 0; }
+                #workflowTabs QTabBar::tab:selected, #presetEditor QTabBar::tab:selected { border-bottom: 2px solid %(primary_bg)s; color: %(title_color)s; }
+                #workflowTabs QTabBar::tab:hover, #presetEditor QTabBar::tab:hover { background: %(button_hover)s; }
                 QScrollArea > QWidget > QWidget { background: %(window_bg)s; }
                 QScrollBar { background: %(input_bg)s; border: 0; }
                 QScrollBar:vertical { width: 10px; }
@@ -2978,71 +2895,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
     def toggle_help(self, checked: bool = False):
         self._set_help_visible(checked)
 
-    def _bind_project_persistence(self) -> None:
-        tracked_signals = [
-            self.beam_smooth.valueChanged,
-            self.theta_window.valueChanged,
-            self.adf_manufacturer.textChanged,
-            self.adf_model.textChanged,
-            self.plot_smooth.valueChanged,
-            self.shared_xstep.valueChanged,
-            self.shared_fmin.valueChanged,
-            self.shared_fmax.valueChanged,
-            self.shared_xlog.toggled,
-            self.gain_ymin.valueChanged,
-            self.gain_ymax.valueChanged,
-            self.gain_y_step.valueChanged,
-            self.beamwidth_ymin.valueChanged,
-            self.beamwidth_ymax.valueChanged,
-            self.beamwidth_y_step.valueChanged,
-            self.beam_eff_ymin.valueChanged,
-            self.beam_eff_ymax.valueChanged,
-            self.beam_eff_y_step.valueChanged,
-            self.vswr_ymin.valueChanged,
-            self.vswr_ymax.valueChanged,
-            self.vswr_ystep.valueChanged,
-            self.vswr_smooth.valueChanged,
-            self.compliance_fmin.valueChanged,
-            self.compliance_fmax.valueChanged,
-            self.compliance_omit_angle_range.textChanged,
-            self.compliance_sector_width.valueChanged,
-            self.compliance_sector_center.valueChanged,
-            self.plot_grid.colorChanged,
-            self.cartesian_grid_line_width.valueChanged,
-            self.polar_grid_line_width.valueChanged,
-            self.cartesian_line_width.valueChanged,
-            self.cartesian_figure_width.valueChanged,
-            self.cartesian_figure_height.valueChanged,
-            self.polar_figure_size.valueChanged,
-            self.polar_line_width.valueChanged,
-            self.cartesian_font_size.valueChanged,
-            self.polar_font_size.valueChanged,
-            self.cartesian_legend_font_size.valueChanged,
-            self.polar_legend_font_size.valueChanged,
-            self.plot_line1.colorChanged,
-            self.plot_line2.colorChanged,
-            self.polar_azimuth_line1.styleChanged,
-            self.polar_azimuth_line2.styleChanged,
-            self.polar_elevation_line1.styleChanged,
-            self.polar_elevation_line2.styleChanged,
-            self.beamwidth_3db_color.colorChanged,
-            self.beamwidth_6db_color.colorChanged,
-            self.beamwidth_10db_color.colorChanged,
-            self.gain_legend_labels.textChanged,
-            self.beamwidth_legend_labels.textChanged,
-            self.beam_eff_legend_labels.textChanged,
-            self.vswr_legend_labels.textChanged,
-            self.datasheet_template_combo.currentIndexChanged,
-            self.pdf_metadata_author.textChanged,
-            self.rings.textChanged,
-            self.angle_step.valueChanged,
-            self.clip_db.valueChanged,
-        ]
-        for signal in tracked_signals:
-            signal.connect(self.on_project_configuration_changed)
-
     def on_project_configuration_changed(self, *_args) -> None:
-        if self._loading_project or self._applying_preset_values:
+        if self._loading_project:
             return
         if self.active_project_slug:
             self.request_derived_paths_refresh()
@@ -3134,7 +2988,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
     def _default_radiation_frequencies(self, available: list[float]) -> list[float]:
         if not available:
             return []
-        template_name = self.selected_datasheet_template_name().lower() if hasattr(self, "datasheet_template_combo") else ""
+        template_name = self.selected_datasheet_template_name().lower()
         if "netqui" in template_name and "1pol" in template_name:
             count = min(6, len(available))
         else:
@@ -3255,7 +3109,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         return payload
 
     def _stage_settings_snapshot(self, stage_key: str) -> dict[str, object]:
-        return stage_settings_snapshot(stage_key, self.collect_preset_values())
+        return stage_settings_snapshot(stage_key, self.current_preset_settings().to_dict())
 
     def _stage_tool_versions(self, stage_key: str) -> dict[str, int]:
         return stage_tool_versions(
@@ -3717,8 +3571,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             touchstone_file=serialize_workspace_path(THIS_DIR, self.selected_s2p()),
             technical_data_file=serialize_workspace_path(THIS_DIR, self.selected_technical_data()),
             technical_data_sheet=self._technical_sheet_override,
-            settings=self.collect_preset_values(),
-            presets=self.project_legacy_presets,
+            settings={"adf_model": self.adf_model.text().strip()},
             active_preset=self.project_active_preset,
             radiation_pattern_frequencies_ghz=self._project_radiation_frequencies,
             run_state=clean_run_state(dict(self.project_run_state)),
@@ -3829,9 +3682,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             self.google_sheet_technical_data_button,
             self.google_credentials_button,
             self.open_technical_data_button,
-            self.datasheet_template_combo,
-            self.pdf_metadata_author,
-            self.adf_manufacturer,
             self.adf_model,
         ):
             widget.setEnabled(has_project and not is_running)
@@ -3917,7 +3767,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         has_project = bool(self.active_project_slug)
         has_preset = bool(self._preset_editor_name)
         self.preset_apply_button.setEnabled(has_project and has_preset)
-        self.preset_new_action.setEnabled(has_project)
+        self.preset_duplicate_action.setEnabled(has_preset)
         self.preset_rename_action.setEnabled(has_preset)
         self.preset_delete_action.setEnabled(has_preset)
         self.preset_export_action.setEnabled(bool(self.global_presets))
@@ -3966,32 +3816,63 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         if not slug:
             self._reset_to_default_state()
             return
-        project = self.project_store.load_project(slug)
-        self._apply_project(project)
+        try:
+            self._apply_project(self.project_store.load_project(slug))
+        except OSError as exc:
+            with QSignalBlocker(self.project_combo):
+                self.project_combo.setCurrentIndex(max(0, self.project_combo.findData(self.active_project_slug)))
+            QMessageBox.warning(self, "Project Open Failed", str(exc))
 
-    def _legacy_project_settings(self, project: ProjectRecord) -> dict[str, object]:
-        if project.schema_version < CURRENT_PROJECT_SCHEMA_VERSION and project.active_preset:
-            embedded = normalize_preset_payload(project.presets)
-            preset = embedded.get(project.active_preset, self.global_presets.get(project.active_preset))
-            if preset is not None:
-                return preset
-        return project.settings
+    def _migrate_project_preset(self, project: ProjectRecord) -> None:
+        embedded = normalize_preset_payload(project.presets).get(project.active_preset)
+        if project.schema_version >= CURRENT_PROJECT_SCHEMA_VERSION and embedded is None:
+            return
+        name = project.active_preset
+        saved = self.global_presets.get(name)
+        effective = project.settings
+        if project.schema_version < 8 and name:
+            effective = embedded if embedded is not None else (saved if saved is not None else effective)
+        elif project.schema_version >= CURRENT_PROJECT_SCHEMA_VERSION:
+            effective = embedded
+        settings = PresetSettings.from_mapping(effective)
+        reusable = self._reusable_preset_values(effective)
+        needs_preset = reusable != self._reusable_preset_values(saved) or (
+            bool(name) and saved is None and bool(effective or embedded is not None)
+        )
+        if needs_preset:
+            if not (embedded is not None and name and saved is None):
+                base = f"{project.name} (migrated)"
+                matching_name = next((
+                    candidate for candidate, values in self.global_presets.items()
+                    if (candidate == base or candidate.startswith(f"{base} "))
+                    and self._reusable_preset_values(values) == reusable
+                ), "")
+                name = matching_name or suggest_preset_name(self.preset_names(), base)
+            if name not in self.global_presets:
+                self.preset_store.save_preset(name, reusable)
+                self.global_presets[name] = reusable
+        adf_model = settings.adf_model if project.schema_version < CURRENT_PROJECT_SCHEMA_VERSION else str(
+            project.settings.get("adf_model") or ""
+        )
+        project.settings = {"adf_model": adf_model}
+        project.active_preset = name
+        project.presets = {}
+        project.schema_version = CURRENT_PROJECT_SCHEMA_VERSION
+        self.project_store.save_project(project)
 
     def _preserve_legacy_preset_settings(self, names: set[str]) -> None:
-        # Freeze unopened projects before changing a preset they still reference.
+        # Compare old project copies with the preset before replacing it.
         for project in self.project_store.list_projects():
             if project.schema_version < CURRENT_PROJECT_SCHEMA_VERSION and project.active_preset in names:
-                project.settings = self._normalized_preset_values(self._legacy_project_settings(project))
-                project.schema_version = CURRENT_PROJECT_SCHEMA_VERSION
-                self.project_store.save_project(project)
+                self._migrate_project_preset(project)
 
     def _apply_project(self, project: ProjectRecord) -> None:
+        self._migrate_project_preset(project)
         self._loading_project = True
         self.active_project_slug = project.slug
         self.active_project_name = project.name
         self.project_run_state = dict(project.run_state)
         self._project_radiation_frequencies = normalize_radiation_frequencies(project.radiation_pattern_frequencies_ghz)
-        self._loaded_project_schema_version = int(project.schema_version or 1)
         self._pending_stage_keys = []
         self._current_stage_key = ""
         self._clear_live_run_progress()
@@ -4008,21 +3889,15 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         self.technical_data_mode.setCurrentIndex(int(self.technical_data_is_google_sheet()))
         self._technical_sheet_override = project.technical_data_sheet
         self.project_active_preset = project.active_preset
-        self.project_legacy_presets = project.presets
-        settings = self._legacy_project_settings(project)
-        self.apply_preset_values(self._normalized_preset_values(settings))
-        if project.schema_version < CURRENT_PROJECT_SCHEMA_VERSION and project.active_preset and not settings:
-            self.status(f"Legacy preset '{project.active_preset}' is missing. Review the project defaults.")
+        self.adf_model.setText(str(project.settings.get("adf_model") or ""))
+        self.refresh_preset_list()
         self.store.set("beam_ffs", self.selected_ffs())
         self.store.set("vswr_s2p", touchstone)
         self.store.set("technical_data_xlsx", technical_data)
         self._loading_project = False
         self.refresh_radiation_frequency_list()
         self._capture_saved_project_signature(self.current_project())
-        if self._loaded_project_schema_version < CURRENT_PROJECT_SCHEMA_VERSION:
-            self.save_active_project()
-        else:
-            self.refresh_derived_paths()
+        self.refresh_derived_paths()
 
     def save_active_project(self) -> None:
         if self._loading_project or not self.active_project_slug:
@@ -4033,7 +3908,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             self.refresh_derived_paths()
             return
         self.project_store.save_project(project)
-        self._loaded_project_schema_version = CURRENT_PROJECT_SCHEMA_VERSION
         self._capture_saved_project_signature(project)
         self.store.set("active_project", project.slug)
         self.store.set("beam_ffs", self.selected_ffs())
@@ -4064,15 +3938,13 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             QMessageBox.information(self, "Project Exists", f"A project named '{name}' already exists.")
             return
         preset = dialog.preset_name()
-        settings = self._normalized_preset_values(self.global_presets[preset]) if preset else self._default_project_settings()
-        settings["adf_model"] = self._default_project_settings()["adf_model"]
         project = ProjectRecord(
             name=name,
             slug=slug,
             ffs_items=[],
             touchstone_file="",
             technical_data_file="",
-            settings=settings,
+            settings={"adf_model": ""},
             active_preset=preset,
             radiation_pattern_frequencies_ghz=None,
             run_state={},
@@ -4158,7 +4030,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         bundle_path = Path(path)
         if bundle_path.suffix.lower() != ".zip":
             bundle_path = bundle_path.with_suffix(".zip")
-        self.project_store.export_project_bundle(self.active_project_slug, bundle_path)
+        project = self.project_store.load_project(self.active_project_slug)
+        self.project_store.export_project_bundle(
+            project.slug, bundle_path, preset_values=self.global_presets.get(project.active_preset),
+        )
         QMessageBox.information(self, "Bundle Exported", f"Project bundle written to:\n{bundle_path}")
 
     def import_project_bundle(self) -> None:
@@ -4224,8 +4099,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             with QSignalBlocker(self.preset_combo):
                 self.preset_combo.setCurrentIndex(self.preset_combo.findData(self._preset_editor_name))
             return
-        self._load_preset_editor(name)
-        self._update_preset_action_state()
+        self.refresh_preset_list(select_name=name)
 
     def _load_preset_editor(self, name: str) -> None:
         self._preset_editor_name = name
@@ -4244,7 +4118,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         if not selected:
             text = "Select a shared preset to edit its settings."
         elif dirty:
-            text = "Unsaved preset changes. Apply to project uses the last saved version."
+            text = "Unsaved preset changes. Linked projects use the last saved version."
         else:
             text = "Preset saved."
         self.preset_state_label.setText(text)
@@ -4267,35 +4141,24 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             return True
         return False
 
-    def collect_preset_values(self) -> dict[str, object]:
-        values = super().collect_preset_values()
-        values["adf_model"] = self.adf_model.text().strip()
-        return values
-
-    def on_datasheet_template_selected(self, *_args) -> None:
-        super().on_datasheet_template_selected()
-        self._mark_project_dirty()
-        self.refresh_radiation_frequency_list()
-
-    def _reset_desk_plot_style(self) -> None:
-        if self.active_project_slug:
-            super()._reset_desk_plot_style()
-            self._mark_project_dirty()
-
     def current_preset_settings(self) -> PresetSettings:
-        return PresetSettings.from_mapping(self.collect_preset_values())
+        cached = self._cache_get("active_preset_settings")
+        if isinstance(cached, PresetSettings):
+            return cached
+        values = self._reusable_preset_values(self.global_presets.get(self.project_active_preset))
+        values["adf_model"] = self.adf_model.text().strip()
+        settings = PresetSettings.from_mapping(values)
+        self._cache_set("active_preset_settings", settings)
+        return settings
 
-    def apply_preset_values(self, values: dict[str, object]) -> None:
-        if not values:
-            return
-        previous = self._applying_preset_values
-        self._applying_preset_values = True
-        try:
-            self._apply_preset_values_unchecked(values)
-            if "adf_model" in values:
-                self.adf_model.setText(str(values["adf_model"]))
-        finally:
-            self._applying_preset_values = previous
+    def selected_datasheet_template_name(self) -> str:
+        return self.current_preset_settings().datasheet_template
+
+    def selected_datasheet_template_path(self) -> Path:
+        return (DATASHEET_TEMPLATE_DIR / self.selected_datasheet_template_name()).resolve()
+
+    def selected_pdf_metadata_author(self) -> str:
+        return self.current_preset_settings().pdf_metadata_author
 
     def _preview_preset_changes(self, title: str, description: str, changes: list[str], action: str) -> bool:
         dialog = QDialog(self)
@@ -4321,15 +4184,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         cancel.setFocus()
         return dialog.exec() == QDialog.DialogCode.Accepted
 
-    def _shared_values_from_project(self) -> dict[str, object]:
-        values = self.collect_preset_values()
-        values.pop("adf_model")
-        return values
-
-    def _preset_copy_values(self, preset: dict[str, object]) -> dict[str, object]:
+    def _reusable_preset_values(self, preset: dict[str, object] | None) -> dict[str, object]:
         values = self._normalized_preset_values(preset)
-        values["adf_model"] = self.adf_model.text().strip()
-        # Preview the same numeric values accepted by the project controls.
+        values.pop("adf_model")
+        # Keep imported values within the same bounds as values saved by the editor.
         control_names = {
             "smooth": "beam_smooth",
             "theta": "theta_window",
@@ -4338,25 +4196,27 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             "clip": "clip_db",
         }
         for key, value in values.items():
-            control = getattr(self, control_names.get(key, key), None)
+            control = getattr(self.preset_editor, control_names.get(key, key), None)
             if isinstance(control, (QSpinBox, QDoubleSpinBox)):
                 bounded = min(control.maximum(), max(control.minimum(), value))
                 values[key] = round(bounded, control.decimals()) if isinstance(control, QDoubleSpinBox) else bounded
-        template = str(values["datasheet_template"]) or self.selected_datasheet_template_name()
+        template = str(values["datasheet_template"]) or DEFAULT_DATASHEET_TEMPLATE_NAME
         values["datasheet_template"] = LEGACY_DATASHEET_TEMPLATE_ALIASES.get(template, template)
         return values
 
     def _choose_and_apply_preset(self) -> None:
-        if not self.active_project_slug or not self.global_presets:
+        if not self.active_project_slug:
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle("Apply shared preset")
+        dialog.setWindowTitle("Choose project preset")
         dialog.resize(740, 410)
         layout = QVBoxLayout(dialog)
         layout.addWidget(heading("Apply shared preset", page=True))
         chooser = QComboBox(accessibleName="Shared preset")
-        chooser.addItems(self.preset_names())
-        index = chooser.findText(self.project_active_preset or self.current_preset_name())
+        chooser.addItem("Built-in defaults", "")
+        for name in self.preset_names():
+            chooser.addItem(name, name)
+        index = chooser.findData(self.project_active_preset or self.current_preset_name())
         if index >= 0:
             chooser.setCurrentIndex(index)
         layout.addWidget(chooser)
@@ -4366,10 +4226,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         layout.addWidget(changes)
         summary = detail()
         layout.addWidget(summary)
-        before = self._normalized_preset_values(self.collect_preset_values())
+        before = self._reusable_preset_values(self.global_presets.get(self.project_active_preset))
 
         def update_changes() -> None:
-            after = self._preset_copy_values(self.global_presets[chooser.currentText()])
+            after = self._reusable_preset_values(self.global_presets.get(chooser.currentData()))
             keys = sorted((key for key, value in after.items() if before.get(key) != value), key=self._preset_field_label)
             changes.setRowCount(len(keys))
             for row, key in enumerate(keys):
@@ -4377,26 +4237,21 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
                     self._preset_field_label(key), self._display_diff_value(before.get(key)),
                     self._display_diff_value(after[key]),
                 ))
-            summary.setText(
-                "Source files and port labels stay with this project. Save the project to keep these changes."
-                if keys else "The project already uses these settings."
-            )
+            summary.setText("Save the project to keep this preset selection.")
 
         chooser.currentIndexChanged.connect(update_changes)
         update_changes()
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
-        apply = buttons.addButton("Apply to project", QDialogButtonBox.AcceptRole)
+        apply = buttons.addButton("Use preset", QDialogButtonBox.AcceptRole)
         apply.setObjectName("primaryButton")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         buttons.button(QDialogButtonBox.Cancel).setDefault(True)
         layout.addWidget(buttons)
         if dialog.exec() == QDialog.Accepted:
-            name = chooser.currentText()
-            self._apply_shared_preset(name, self._preset_copy_values(self.global_presets[name]))
+            self._assign_project_preset(str(chooser.currentData() or ""))
 
-    def _apply_shared_preset(self, name: str, values: dict[str, object]) -> None:
-        self.apply_preset_values(values)
+    def _assign_project_preset(self, name: str) -> None:
         self.project_active_preset = name
         self._mark_project_dirty()
 
@@ -4404,33 +4259,37 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         name = self.current_preset_name()
         if not self.active_project_slug or name not in self.global_presets:
             return
-        before = self.collect_preset_values()
-        after = self._preset_copy_values(self.global_presets[name])
+        before = self._reusable_preset_values(self.global_presets.get(self.project_active_preset))
+        after = self._reusable_preset_values(self.global_presets[name])
         changes = self._settings_diff_items(before, after)
         if not self._preview_preset_changes(
-            "Apply shared preset",
-            f"Copy the saved settings from '{name}' into '{self.active_project_name}'? "
-            "The values below will replace the current project values. Use Save project to keep the changes.",
+            "Choose project preset",
+            f"Link '{self.active_project_name}' to '{name}'? Use Save project to keep the preset selection.",
             changes,
-            "Apply preset",
+            "Use preset",
         ):
             return
-        self._apply_shared_preset(name, after)
+        self._assign_project_preset(name)
 
     def create_preset(self) -> None:
-        if not self.active_project_slug:
-            return
-        suggested = suggest_preset_name(self.preset_names(), self.active_project_name or "Preset")
-        name, ok = QInputDialog.getText(self, "Create Preset", "Preset name:", text=suggested)
+        self._create_preset("")
+
+    def duplicate_preset(self) -> None:
+        if self._preset_editor_name:
+            self._create_preset(self._preset_editor_name)
+
+    def _create_preset(self, source: str) -> None:
+        suggested = suggest_preset_name(self.preset_names(), f"{source} copy" if source else "Preset")
+        name, ok = QInputDialog.getText(self, "Duplicate Preset" if source else "Create Preset", "Preset name:", text=suggested)
         name = name.strip()
         if not ok or not name:
             return
-        if name in self.global_presets:
+        if any(name.casefold() == existing.casefold() for existing in self.global_presets):
             QMessageBox.information(self, "Preset Exists", f"A preset named '{name}' already exists.")
             return
         if not self._confirm_pending_preset_changes("creating a preset"):
             return
-        values = self._shared_values_from_project()
+        values = self._reusable_preset_values(self.global_presets.get(source))
         if self._write_shared_preset(name, values):
             self.refresh_preset_list(select_name=name)
             self.status(f"Shared preset '{name}' created")
@@ -4443,6 +4302,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
             QMessageBox.warning(self, "Preset Save Failed", str(exc))
             return False
         self.global_presets[name] = values
+        self.refresh_preset_list()
+        self.refresh_derived_paths()
         return True
 
     def save_preset(self) -> bool:
@@ -4466,31 +4327,74 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, ReusableSettingsForm
         new_name = new_name.strip()
         if not ok or not new_name or new_name == name:
             return
-        if new_name in self.global_presets:
+        if any(new_name.casefold() == existing.casefold() for existing in self.global_presets if existing != name):
             QMessageBox.information(self, "Preset Exists", f"A preset named '{new_name}' already exists.")
             return
         if not self._confirm_pending_preset_changes("renaming the preset"):
             return
+        updated_projects = []
+        case_only = name.casefold() == new_name.casefold()
         try:
             self._preserve_legacy_preset_settings({name})
-            self.preset_store.rename_preset(name, new_name, self.global_presets[name])
+            linked = [project for project in self.project_store.list_projects() if project.active_preset == name]
+            values = self.global_presets[name]
+            if linked and not case_only:
+                # Both names remain usable if updating a project reference fails partway through.
+                self.preset_store.save_preset(new_name, values)
+                self.global_presets[new_name] = values
+            for project in linked:
+                project.active_preset = new_name
+                self.project_store.save_project(project)
+                updated_projects.append(project)
+            if linked and not case_only:
+                self.preset_store.delete_preset(name)
+            else:
+                self.preset_store.rename_preset(name, new_name, values)
         except OSError as exc:
+            if case_only:
+                try:
+                    for project in updated_projects:
+                        project.active_preset = name
+                        self.project_store.save_project(project)
+                except OSError as rollback_error:
+                    QMessageBox.warning(self, "Preset Rename Failed", f"{exc}\n\nCould not restore a project link: {rollback_error}")
+                    return
+                updated_projects.clear()
+            self._update_active_preset_link(name, new_name, updated_projects)
+            self.refresh_preset_list()
+            self.refresh_derived_paths()
             QMessageBox.warning(self, "Preset Rename Failed", str(exc))
             return
+        self._update_active_preset_link(name, new_name, updated_projects)
+        if self.project_active_preset == name:
+            self.project_active_preset = new_name
         self.global_presets[new_name] = self.global_presets.pop(name)
         self.refresh_preset_list(select_name=new_name)
+        self.refresh_derived_paths()
+
+    def _update_active_preset_link(self, old_name: str, new_name: str, projects: list[ProjectRecord]) -> None:
+        for project in projects:
+            if project.slug == self.active_project_slug:
+                if self.project_active_preset == old_name:
+                    self.project_active_preset = new_name
+                self._capture_saved_project_signature(project)
+                break
 
     def delete_preset(self) -> None:
         name = self.current_preset_name()
         if not name:
             QMessageBox.information(self, "No Preset Selected", "Select a preset to delete.")
             return
+        if self.project_active_preset == name or any(
+            project.active_preset == name for project in self.project_store.list_projects()
+        ):
+            QMessageBox.information(self, "Preset In Use", "Assign another preset to the linked projects before deleting this preset.")
+            return
         if QMessageBox.question(self, "Delete Preset", f"Delete preset '{name}'?") != QMessageBox.Yes:
             return
         if not self._confirm_pending_preset_changes("deleting the preset"):
             return
         try:
-            self._preserve_legacy_preset_settings({name})
             self.preset_store.delete_preset(name)
         except OSError as exc:
             QMessageBox.warning(self, "Preset Delete Failed", str(exc))
