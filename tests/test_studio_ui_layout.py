@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QLabel, QPushButton
 
 from studio_dirty_state_base import *
 from studio_desk import DeskPage
@@ -78,16 +78,47 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
             self.assertTrue(reopened.desk_nav.button(DeskPage.PRESETS).isChecked())
             reopened.desk_nav.button(DeskPage.PROJECT).click()
             self.assertEqual(reopened.workflow_tabs.currentIndex(), 1)
-            self.assertEqual(reopened.preset_editor.tabText(reopened.preset_editor.currentIndex()), "Plot style")
+            self.assertEqual(reopened.preset_editor.tabText(reopened.preset_editor.currentIndex()), "Cartesian plots")
             self.assertEqual(reopened.store.get("desk_setup_section"), "Project")
             reopened.desk_nav.button(DeskPage.PRESETS).click()
-            reopened.preset_editor.setCurrentIndex(3)
+            reopened._select_tab(reopened.preset_editor, "Polar plots")
             self.assertEqual(reopened.store.get("desk_setup_section"), "Presets")
-            self.assertEqual(reopened.store.get("desk_preset_tab_name"), "PDF settings")
+            self.assertEqual(reopened.store.get("desk_preset_tab_name"), "Polar plots")
         finally:
             reopened.close()
             reopened.deleteLater()
             self.app.sendPostedEvents(reopened, QEvent.Type.DeferredDelete)
+
+    def test_plot_style_tabs_group_controls_and_reset_independently(self) -> None:
+        self.assign_preset(cartesian_figure_width=14.0, polar_figure_size=11.0, grid_color="#112233")
+        editor = self.window.preset_editor
+        self.assertEqual(
+            [editor.tabText(index) for index in range(editor.count())],
+            ["Processing", "Y-Axis Ranges", "Cartesian plots", "Polar plots", "PDF settings"],
+        )
+        self.window._select_tab(editor, "Polar plots")
+        polar = editor.currentWidget()
+        self.assertTrue(polar.isAncestorOf(editor.polar_azimuth_line1))
+        self.assertTrue(polar.isAncestorOf(editor.rings))
+        reset_polar = next(button for button in polar.findChildren(QPushButton) if button.text() == "Reset polar style")
+        reset_polar.click()
+        self.assertEqual(editor.polar_figure_size.value(), 9.0)
+        self.assertEqual(editor.cartesian_figure_width.value(), 14.0)
+        self.assertEqual(editor.plot_grid.color(), "#112233")
+
+        editor.polar_figure_size.setValue(11.0)
+        self.window._select_tab(editor, "Cartesian plots")
+        cartesian = editor.currentWidget()
+        self.assertTrue(cartesian.isAncestorOf(editor.plot_grid))
+        self.assertTrue(cartesian.isAncestorOf(editor.beamwidth_3db_color))
+        self.assertTrue(cartesian.isAncestorOf(editor.vswr_legend_labels))
+        reset_cartesian = next(
+            button for button in cartesian.findChildren(QPushButton) if button.text() == "Reset Cartesian style"
+        )
+        reset_cartesian.click()
+        self.assertEqual(editor.cartesian_figure_width.value(), 12.0)
+        self.assertEqual(editor.polar_figure_size.value(), 11.0)
+        self.assertEqual(self.window.current_preset_settings().cartesian_figure_width, 14.0)
 
     def test_project_unsaved_indicator_lists_added_far_field_file(self) -> None:
         self.window._add_ffs_files(["Input data/a.ffs"])

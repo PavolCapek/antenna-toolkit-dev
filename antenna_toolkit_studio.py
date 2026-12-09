@@ -1204,7 +1204,8 @@ class PresetEditor(QTabWidget):
     def _build_settings_pages(self) -> None:
         processing_scroll, _, processing_lay = make_scroll_page(self._scroll_page_layouts)
         ranges_scroll, _, ranges_lay = make_scroll_page(self._scroll_page_layouts)
-        style_scroll, _, style_lay = make_scroll_page(self._scroll_page_layouts)
+        cartesian_scroll, _, cartesian_lay = make_scroll_page(self._scroll_page_layouts)
+        polar_scroll, _, polar_lay = make_scroll_page(self._scroll_page_layouts)
         pdf_scroll, _, pdf_lay = make_scroll_page(self._scroll_page_layouts)
 
         self.beam_smooth = NoWheelSpinBox(); self.beam_smooth.setRange(1, 99); self.beam_smooth.setValue(int(self.store.get("smooth", 5))); self.beam_smooth.valueChanged.connect(lambda v: self.store.set("smooth", int(v)))
@@ -1414,14 +1415,17 @@ class PresetEditor(QTabWidget):
         plot_color_form.setVerticalSpacing(8)
         plot_color_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         plot_color_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        add_form_row(plot_color_form, "Grid color", self.plot_grid, "Grid and axis color used across the cartesian, polar, and VSWR plots.")
-        add_form_row(plot_color_form, "Trace 1 color", self.plot_line1, "Primary line color used across the cartesian, polar, and VSWR plots.")
-        add_form_row(plot_color_form, "Trace 2 color", self.plot_line2, "Secondary line color used across the cartesian, polar, and VSWR plots.")
+        add_form_row(plot_color_form, "Shared grid color", self.plot_grid, "Grid and axis color used by Cartesian, polar, and VSWR plots.")
+        add_form_row(plot_color_form, "Trace 1 color", self.plot_line1, "Primary line color used by Cartesian and VSWR plots.")
+        add_form_row(plot_color_form, "Trace 2 color", self.plot_line2, "Secondary line color used by Cartesian and VSWR plots.")
         add_form_row(plot_color_form, "Line width", StepperField(self.cartesian_line_width), "Trace thickness used by the workbook cartesian plots and the VSWR plot.")
         add_form_row(plot_color_form, "Legend font", StepperField(self.cartesian_legend_font_size), "Font size used by exported cartesian and VSWR legends.")
         plot_color_card.body.addLayout(plot_color_form)
         beam_colors = Card("Beamwidth colors")
         beam_colors_form = QFormLayout()
+        beam_colors_form.setContentsMargins(0, 0, 0, 0)
+        beam_colors_form.setHorizontalSpacing(10)
+        beam_colors_form.setVerticalSpacing(8)
         beam_colors_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         for threshold, field in (
             ("3 dB", self.beamwidth_3db_color), ("6 dB", self.beamwidth_6db_color), ("10 dB", self.beamwidth_10db_color),
@@ -1468,7 +1472,8 @@ class PresetEditor(QTabWidget):
         polar_metrics_form.setVerticalSpacing(8)
         polar_metrics_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         polar_metrics_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        add_form_row(polar_metrics_form, "Grid width", StepperField(self.polar_grid_line_width), "Line width used by polar grid lines and tick marks.")
+        add_form_row(polar_metrics_form, "Grid width", StepperField(self.polar_grid_line_width),
+                     "Line width used by polar grid lines and tick marks. Set the shared grid color under Cartesian plots.")
         add_form_row(polar_metrics_form, "Line width", StepperField(self.polar_line_width), "Trace thickness used by the polar plots.")
         add_form_row(polar_metrics_form, "Figure size", StepperField(self.polar_figure_size), "Size used when rendering square polar SVG plots.")
         add_form_row(polar_metrics_form, "Font size", StepperField(self.polar_font_size), "Base font size used by polar plot labels and tick labels.")
@@ -1532,16 +1537,25 @@ class PresetEditor(QTabWidget):
         ranges_lay.addWidget(self.ranges_panel)
         ranges_lay.addStretch(1)
 
-        self.colors_panel = ResponsiveCardPanel(max_columns=2, min_card_width=430)
-        self.colors_panel.set_cards([
-            self._settings_column(plot_color_card, cartesian_metrics_card, legend_card),
-            self._settings_column(polar_color_card, polar_metrics_card, beam_colors),
+        self.cartesian_style_panel = ResponsiveCardPanel(max_columns=2, min_card_width=430)
+        self.cartesian_style_panel.set_cards([
+            self._settings_column(plot_color_card, beam_colors),
+            self._settings_column(cartesian_metrics_card, legend_card),
         ])
-        style_lay.addWidget(self.colors_panel)
-        reset_style = QPushButton("Reset plot style")
-        reset_style.clicked.connect(self._reset_desk_plot_style)
-        style_lay.addWidget(reset_style, 0, Qt.AlignLeft)
-        style_lay.addStretch(1)
+        self.polar_style_panel = ResponsiveCardPanel(max_columns=2, min_card_width=430)
+        self.polar_style_panel.set_cards([
+            self._settings_column(polar_color_card),
+            self._settings_column(polar_metrics_card),
+        ])
+        for layout, panel, label, reset in (
+            (cartesian_lay, self.cartesian_style_panel, "Reset Cartesian style", self._reset_cartesian_style),
+            (polar_lay, self.polar_style_panel, "Reset polar style", self._reset_polar_style),
+        ):
+            layout.addWidget(panel)
+            reset_button = QPushButton(label)
+            reset_button.clicked.connect(reset)
+            layout.addWidget(reset_button, 0, Qt.AlignLeft)
+            layout.addStretch(1)
         for selector in (*plot_color_card.findChildren(StudioColorSelector),
                          *polar_color_card.findChildren(StudioColorSelector),
                          *beam_colors.findChildren(StudioColorSelector)):
@@ -1555,7 +1569,8 @@ class PresetEditor(QTabWidget):
         for page, title in (
             (processing_scroll, "Processing"),
             (ranges_scroll, "Y-Axis Ranges"),
-            (style_scroll, "Plot style"),
+            (cartesian_scroll, "Cartesian plots"),
+            (polar_scroll, "Polar plots"),
             (pdf_scroll, "PDF settings"),
         ):
             self.addTab(page, title)
@@ -1617,13 +1632,18 @@ class PresetEditor(QTabWidget):
     def selected_pdf_metadata_author(self) -> str:
         return self.pdf_metadata_author.text().strip()
 
-    def _reset_desk_plot_style(self) -> None:
-        defaults = default_preset_settings()
+    def _reset_cartesian_style(self) -> None:
         self.apply_preset_values({
-            key: value for key, value in defaults.items()
-            if key.startswith(("cartesian_", "polar_", "plot_line_"))
+            key: value for key, value in default_preset_settings().items()
+            if key.startswith(("cartesian_", "plot_line_"))
             or key.endswith(("_legend_labels", "db_color"))
-            or key in {"grid_color", "rings", "angle", "clip"}
+            or key == "grid_color"
+        })
+
+    def _reset_polar_style(self) -> None:
+        self.apply_preset_values({
+            key: value for key, value in default_preset_settings().items()
+            if key.startswith("polar_") or key in {"rings", "angle", "clip"}
         })
 
     def collect_preset_values(self) -> dict[str, object]:
@@ -2181,6 +2201,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         if not self._select_tab(self.workflow_tabs, tab_name):
             self._select_tab(self.workflow_tabs, "Document")
         preset_tab = self.store.get("desk_preset_tab_name", self.store.get("desk_override_tab_name", "Processing"))
+        if preset_tab == "Plot style":
+            preset_tab = "Cartesian plots"
         self._select_tab(self.preset_editor, preset_tab)
         if self.store.get("desk_setup_section") == "Presets":
             self.desk_pages.setCurrentIndex(DeskPage.PRESETS)
@@ -2657,7 +2679,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         for panel, min_width in (
             (self.preset_editor.processing_panel, max(350, int(metrics["processing_panel_min_card_width"]))),
             (self.preset_editor.ranges_panel, int(metrics["ranges_panel_min_card_width"])),
-            (self.preset_editor.colors_panel, int(metrics["colors_panel_min_card_width"])),
+            (self.preset_editor.cartesian_style_panel, int(metrics["colors_panel_min_card_width"])),
+            (self.preset_editor.polar_style_panel, int(metrics["colors_panel_min_card_width"])),
         ):
             panel.min_card_width = min_width
             panel.grid.setHorizontalSpacing(panel_gap)

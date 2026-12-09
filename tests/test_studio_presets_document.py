@@ -55,7 +55,8 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         self.assertTrue(tabs.widget(1).isAncestorOf(self.window.adf_model))
         self.assertTrue(tabs.widget(1).isAncestorOf(self.window.technical_sheet_combo))
         editor = self.window.preset_editor
-        self.assertTrue(editor.widget(3).isAncestorOf(editor.pdf_metadata_author))
+        pdf_settings = next(editor.widget(i) for i in range(editor.count()) if editor.tabText(i) == "PDF settings")
+        self.assertTrue(pdf_settings.isAncestorOf(editor.pdf_metadata_author))
         self.assertGreaterEqual(editor.datasheet_template_combo.findData("Datasheet - RFE.pdf"), 0)
 
     def test_compliance_values_round_trip_and_update_the_pipeline(self) -> None:

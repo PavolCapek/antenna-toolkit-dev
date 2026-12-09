@@ -117,7 +117,8 @@ python antenna_toolkit_studio.py
 - Open **Project** in the sidebar. In **Sources**, add CST far-field files and set their port labels. Select the Touchstone file and Technical data workbook or Google Sheet in their own sections.
 - In **Document**, select the technical worksheet and enter the ADF model if needed. Click frequencies to move them between **Unselected** and **Selected**. An empty selection omits radiation patterns from the PDF. **Project defaults** restores the template's automatic selection.
 - **Use preset** previews a preset and links it to the active project. **Save project** stores the link and project-specific settings in `Projects\<project>\project.json`.
-- Edit processing, Y-axis ranges, plot style, and PDF settings in **Presets**. **Save preset** updates every project linked to that preset. For a variation, use **Preset actions → Duplicate preset**, edit and save the copy, then link it to the project.
+- Edit processing, Y-axis ranges, plot style, and PDF settings in **Presets**. Plot styles are on the **Cartesian plots** and **Polar plots** tabs. Set the shared grid color under **Cartesian plots**.
+- **Save preset** updates every project linked to that preset. For a variation, use **Preset actions → Duplicate preset**, edit and save the copy, then link it to the project.
 
 ### 2. Generate the PDF
 
