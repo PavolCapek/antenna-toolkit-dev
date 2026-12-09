@@ -54,8 +54,9 @@ from pipeline.stages import (
 from pipeline.versions import DATASHEET_RENDER_VERSION, PLOT_ASSET_STYLE_VERSION, VSWR_ASSET_STYLE_VERSION
 from studio_desk import (
     DeskPage, FrequencyList, GenerationDeskMixin, datasheet_template_label,
-    detail, heading, set_row, table,
+    detail, heading, menu_button, set_row, table,
 )
+from studio_help import InfoButton
 from studio_run import StudioRunMixin
 from studio_runtime import (
     FULL_PIPELINE_STAGE_KEYS,
@@ -480,15 +481,21 @@ def apply_tooltip(widget: QWidget, text: str) -> None:
 
 
 def add_form_row(form: QFormLayout, label: str, field: QWidget, tooltip: str) -> None:
-    form.addRow(label, field)
+    label_widget = QWidget()
+    label_layout = QHBoxLayout(label_widget)
+    label_layout.setContentsMargins(0, 0, 0, 0)
+    label_layout.setSpacing(6)
+    caption = QLabel(label)
+    caption.setBuddy(field)
+    caption.setToolTip(tooltip)
+    label_layout.addWidget(caption, 1)
+    label_layout.addWidget(InfoButton(label, tooltip))
+    form.addRow(label_widget, field)
     apply_tooltip(field, tooltip)
-    label_widget = form.labelForField(field)
-    if label_widget:
-        label_widget.setToolTip(tooltip)
 
 
 class Card(QFrame):
-    def __init__(self, title: str, eyebrow: str = ""):
+    def __init__(self, title: str, eyebrow: str = "", *, help_text: str = ""):
         super().__init__()
         self.setObjectName("card")
         outer = QVBoxLayout(self)
@@ -498,6 +505,8 @@ class Card(QFrame):
         ttl.setObjectName("cardTitle")
         self.header = QHBoxLayout()
         self.header.addWidget(ttl, 1)
+        if help_text:
+            self.header.addWidget(InfoButton(title, help_text))
         outer.addLayout(self.header)
         self.body = QVBoxLayout()
         self.body.setSpacing(8)
@@ -721,25 +730,25 @@ class ProjectDialog(QDialog):
         form = QFormLayout()
         self.name_field = QLineEdit(name)
         self.name_field.setPlaceholderText("Project name")
-        form.addRow("Project name", self.name_field)
+        add_form_row(form, "Project name", self.name_field, "The name shown in the project picker and used to name the output folder.")
         folder = QLineEdit(readOnly=True)
         def update_folder(value: str) -> None:
             folder.setText(f"Projects / {sanitize_project_slug(value)}" if value.strip() else "")
 
         self.name_field.textChanged.connect(update_folder)
         update_folder(name)
-        form.addRow("Output folder", folder)
+        add_form_row(form, "Output folder", folder, "This is where Studio saves the project's workbooks, charts, and PDF.")
         self.preset_field = QComboBox()
         if starting_presets is not None:
             self.preset_field.addItem("Built-in defaults", "")
             for preset in starting_presets:
                 self.preset_field.addItem(preset, preset)
-            form.addRow("Preset", self.preset_field)
+            add_form_row(form, "Preset", self.preset_field, "Choose shared settings for this project or start with built-in defaults.")
         layout.addLayout(form)
 
         note = QLabel(
             note_text
-            or "Add far-field and Touchstone inputs under Sources, then save the project."
+            or "Add far-field and Touchstone inputs in Project Sources, then save the project."
         )
         note.setWordWrap(True)
         note.setObjectName("helper")
@@ -1046,8 +1055,8 @@ class HelpWindow(QWidget):
         workspace_card = Card("Workspace guide", "Flow")
         workspace_note = QLabel(
             "1. Create or select a project.\n"
-            "2. Open Project in the sidebar and add far-field and Touchstone files. Technical data is optional.\n"
-            "3. Choose a preset for the project and select the radiation frequencies under Document.\n"
+            "2. Open Project Sources and add far-field and Touchstone files. Technical data is optional.\n"
+            "3. Choose a preset and select radiation frequencies in Project Document.\n"
             "4. Open Generate to see which steps are needed and select Generate PDF.\n"
             "5. Review the finished PDF or open related files from Output files."
         )
@@ -1059,7 +1068,7 @@ class HelpWindow(QWidget):
         run_card = Card("When to run", "Flow")
         run_note = QLabel(
             "Generate PDF runs the necessary steps and reuses current outputs.\n"
-            "Run Full Pipeline or an individual stage from Project actions.\n"
+            "Use Run actions in Generate to run everything or select an individual stage.\n"
             "Use Show Console to inspect errors, then retry from Generate."
         )
         run_note.setWordWrap(True)
@@ -1833,40 +1842,14 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.project_save_button = QPushButton("Save project")
         self.project_save_button.clicked.connect(self.save_project_changes)
         self.project_save_button.setToolTip("Save the inputs and settings used by this project.")
-        self.project_more_button = QToolButton()
-        self.project_more_button.setText("Project actions")
-        self.project_more_button.setPopupMode(QToolButton.InstantPopup)
-        self.project_more_button.setToolTip("More project actions.")
-        self.project_more_menu = QMenu(self.project_more_button)
-        self.project_more_menu.addAction("New project…", self.create_project)
-        self.project_more_menu.addSeparator()
+        self.project_more_button, self.project_more_menu = menu_button("Project actions")
         self.project_rename_action = self.project_more_menu.addAction("Rename project", self.edit_project)
         self.project_duplicate_action = self.project_more_menu.addAction("Duplicate project", self.duplicate_project)
-        self.project_delete_action = self.project_more_menu.addAction("Delete project", self.delete_project)
-        self.project_more_menu.addSeparator()
-        self.project_run_full_action = self.project_more_menu.addAction("Run Full Pipeline", self.run_full)
-        self.project_run_menu = self.project_more_menu.addMenu("Run stage")
-        self.project_run_beam_action = self.project_run_menu.addAction("Workbook only", self.run_beam)
-        self.project_run_compliance_action = self.project_run_menu.addAction("Compliance only", self.run_compliance)
-        self.project_run_extract_action = self.project_run_menu.addAction("Extract data", self.run_extract)
-        self.project_run_datasheet_action = self.project_run_menu.addAction("Datasheet only", self.run_datasheet)
-        self.project_run_plot_action = self.project_run_menu.addAction("Plots only", self.run_plot)
-        self.project_run_vswr_action = self.project_run_menu.addAction("VSWR only", self.run_vswr)
-        self.project_more_menu.addSeparator()
-        self.project_run_needed_action = self.project_more_menu.addAction("Run failed/stale only", self.run_needed_outputs)
-        self.project_validate_action = self.project_more_menu.addAction("Validate project", self.validate_project)
         self.project_more_menu.addSeparator()
         self.project_import_action = self.project_more_menu.addAction("Import bundle", self.import_project_bundle)
         self.project_export_action = self.project_more_menu.addAction("Export bundle", self.export_project_bundle)
         self.project_more_menu.addSeparator()
-        self.project_delete_outputs_action = self.project_more_menu.addAction("Clear generated files", self.delete_all_outputs)
-        stage_cleanup = self.project_more_menu.addMenu("Clear stage outputs")
-        self.project_stage_cleanup_actions = {
-            key: stage_cleanup.addAction(label, lambda key=key: self.delete_stage_output(key))
-            for key, label in STAGE_DEFINITIONS
-        }
-        self.project_open_folder_action = self.project_more_menu.addAction("Open project folder", lambda: open_in_file_manager(self.project_results_dir()))
-        self.project_more_button.setMenu(self.project_more_menu)
+        self.project_delete_action = self.project_more_menu.addAction("Delete project", self.delete_project)
         self.project_name = detail("No project selected")
         self.project_save_state_indicator = HoverDiffIndicator("No project selected")
         self.project_save_state_indicator.setObjectName("saveStateIndicator")
@@ -1892,6 +1875,9 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.preset_combo.setMinimumContentsLength(12)
         preset_label.setBuddy(self.preset_combo)
         preset_bar.addWidget(preset_label)
+        preset_bar.addWidget(InfoButton(
+            "Shared preset", "Choose saved processing, chart, and PDF settings. Saving a preset updates every project that uses it.",
+        ))
         preset_bar.addWidget(self.preset_combo, 1)
         self.preset_save_button = QPushButton("Save preset")
         self.preset_save_button.setObjectName("primaryButton")
@@ -1928,7 +1914,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._preset_editor_baseline: dict[str, object] = {}
         self.preset_combo.currentIndexChanged.connect(self._on_preset_selected)
         self.preset_editor.edited.connect(self._update_preset_editor_state)
-        ffs_card = Card("Far-field files")
+        ffs_card = Card(
+            "Far-field files",
+            help_text="Check the CST far-field files to include in a run. Select a row to edit its port label for plot legends.",
+        )
         self.ffs_card = ffs_card
         ffs_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         helper = QLabel("Drop CST far-field files here, or add them with the file picker.")
@@ -1970,7 +1959,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.clear_ffs_action = ffs_menu.addAction("Clear far-field files", self.clear_ffs)
         self.ffs_actions.setMenu(ffs_menu)
 
-        radiation_card = Card("Radiation pattern frequencies", "Datasheet")
+        radiation_card = Card(
+            "Radiation pattern frequencies", "Datasheet",
+            help_text="The PDF uses frequencies in Selected. Project defaults restores the template's automatic choice. Clear selection omits the patterns.",
+        )
         self.radiation_frequency_card = radiation_card
         radiation_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         radiation_help = QLabel("Click a frequency to move it to the other list.")
@@ -1985,12 +1977,12 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         ):
             column = QVBoxLayout()
             column.addWidget(heading(label))
-            column.addWidget(frequencies)
+            column.addWidget(frequencies, 1)
             frequencies.transfer.connect(
                 lambda value, side=frequencies: self._transfer_radiation_frequency(value, side)
             )
             frequencies_row.addLayout(column, 1)
-        radiation_card.body.addLayout(frequencies_row)
+        radiation_card.body.addLayout(frequencies_row, 1)
         self.radiation_frequency_state_label = QLabel("Add far-field files to populate available frequencies.")
         self.radiation_frequency_state_label.setObjectName("helper")
         self.radiation_frequency_state_label.setWordWrap(True)
@@ -2003,7 +1995,9 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         radiation_actions.set_buttons([self.radiation_defaults_button, self.radiation_select_all_button, self.radiation_clear_button])
         radiation_card.body.addWidget(radiation_actions)
 
-        touchstone_card = Card("Touchstone file")
+        touchstone_card = Card(
+            "Touchstone file", help_text="Choose a .s1p or .s2p file to generate the VSWR chart and extract S-parameter measurements.",
+        )
         self.s2p_field = QLineEdit("")
         self.s2p_field.setPlaceholderText("Select a .s1p or .s2p file")
         self.s2p_field.setReadOnly(True)
@@ -2026,7 +2020,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         touchstone_card.body.addLayout(touchstone_actions)
         ffs_card.body.addWidget(self.ffs_actions, 0, Qt.AlignLeft)
 
-        technical_data_card = Card("Technical data (optional)")
+        technical_data_card = Card(
+            "Technical data (optional)",
+            help_text="Add an Excel workbook or Google Sheet to fill in the datasheet specifications. With no source selected, missing details appear as placeholders.",
+        )
         technical_data_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.technical_data_mode = QTabBar()
         self.technical_data_mode.addTab("Excel workbook")
@@ -2082,12 +2079,11 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         document_form.setHorizontalSpacing(10)
         document_form.setVerticalSpacing(8)
         document_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        add_form_row(document_form, "Technical data sheet", self.technical_sheet_combo, "Worksheet used to populate the datasheet specifications.")
-        add_form_row(document_form, "ADF model", self.adf_model, "Antenna model written into the ADF envelope export. Leave blank to use the project name.")
+        add_form_row(document_form, "Technical data sheet", self.technical_sheet_combo, "Choose the worksheet with the product details for the datasheet.")
+        add_form_row(document_form, "ADF model", self.adf_model, "Set the antenna model printed in the ADF pattern file. Leave it blank to use the project name.")
         document_card.body.addLayout(document_form)
         document_lay.addWidget(document_card)
-        document_lay.addWidget(radiation_card)
-        document_lay.addStretch(1)
+        document_lay.addWidget(radiation_card, 1)
 
         self.build_desk_shell(root_lay, inputs_scroll, document_scroll, run_scroll, output_scroll)
         self.setCentralWidget(root)
@@ -2600,9 +2596,6 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             panel.grid.setVerticalSpacing(panel_gap)
             panel.refresh_layout(force=True)
         self.desk_rail.setFixedWidth(208 if self._compact_layout else 218)
-        height = 190 if self._compact_layout else 245
-        self.radiation_unselected.setMinimumHeight(height)
-        self.radiation_selected.setMinimumHeight(height)
 
     def _update_layout_mode(self, force: bool = False) -> None:
         compact = self._should_use_compact_layout()
@@ -2670,6 +2663,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
                 QCheckBox#pillCheck::indicator:checked { background: %(primary_bg)s; border-color: %(primary_bg)s; }
                 QProgressBar { background: %(progress_bg)s; border: 1px solid %(card_border)s; border-radius: 10px; color: %(title_color)s; min-height: 18px; }
                 QProgressBar::chunk { background: %(primary_bg)s; border-radius: 5px; }
+                QToolButton#infoButton { padding: 0; border: 1px solid %(input_border)s; border-radius: 12px; background: transparent; color: %(title_color)s; font-weight: 700; }
+                QToolButton#infoButton:hover, QToolButton#infoButton:focus { border-color: %(primary_bg)s; color: %(title_color)s; background: %(button_hover)s; }
                 #deskRail { background: %(input_bg)s; border: 0; border-right: 1px solid %(card_border)s; }
                 #deskNav { text-align: left; border: 1px solid transparent; background: transparent; padding: 9px 10px; }
                 #deskNav:hover { background: %(button_hover)s; }
@@ -3584,6 +3579,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.project_rename_action.setEnabled(has_project)
         self.project_duplicate_action.setEnabled(has_project)
         self.project_delete_action.setEnabled(has_project)
+        self.desk_run_actions.setEnabled(has_project and not is_running)
         self.project_run_menu.setEnabled(has_project)
         full_issues = self._run_preflight_messages(FULL_PIPELINE_STAGE_KEYS) if has_project else []
         self.project_run_full_action.setEnabled(has_project and not is_running and not full_issues)
@@ -3602,14 +3598,17 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         needed_issues = self._run_preflight_issues(needed_stage_keys) if needed_stage_keys else []
         can_run_needed = bool(needed_stage_keys) and not is_running and not needed_issues
         self.project_run_needed_action.setEnabled(can_run_needed)
-        self.project_run_needed_action.setText("Run failed/stale only")
         self.project_import_action.setEnabled(True)
         self.project_export_action.setEnabled(has_project)
         has_generated_outputs = any(self._cached_path_exists(path) for path in self._all_generated_output_files()) if has_project else False
         self.project_delete_outputs_action.setEnabled(has_project and not is_running and has_generated_outputs)
         for key, action in self.project_stage_cleanup_actions.items():
             action.setEnabled(has_project and not is_running and self._stage_output_any_exists(key))
-        self.project_open_folder_action.setEnabled(has_project)
+        self.desk_clear_outputs.setEnabled(
+            self.project_delete_outputs_action.isEnabled() or any(
+                action.isEnabled() for action in self.project_stage_cleanup_actions.values()
+            )
+        )
         for widget in (
             self.ffs_list,
             self.ffs_port_label_field,

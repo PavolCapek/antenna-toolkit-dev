@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from studio_help import InfoButton
+
 
 def _label(text: str = "", name: str = "helper") -> QLabel:
     label = QLabel(text)
@@ -33,6 +35,9 @@ class PdfReview(QWidget):
         layout.setContentsMargins(18, 12, 18, 12)
         title = QHBoxLayout()
         title.addWidget(_label("Review PDF", "deskTitle"), 1)
+        title.addWidget(InfoButton(
+            "Review PDF", "Select a thumbnail or use the arrow buttons to change pages. Choose Fit page to see the whole page.",
+        ))
         external = QPushButton("Open externally")
         external.clicked.connect(open_external)
         title.addWidget(external)

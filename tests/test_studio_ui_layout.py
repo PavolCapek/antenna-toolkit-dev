@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QLabel, QPushButton, QScrollArea
 
 from studio_dirty_state_base import *
 from studio_desk import DeskPage
+from studio_help import InfoButton
 
 
 pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
@@ -185,6 +186,12 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
         self.assertTrue(self.window.desk_pages.widget(DeskPage.PROJECT_SOURCES).isAncestorOf(self.window.desk_sources))
         self.assertTrue(self.window.desk_pages.widget(DeskPage.PROJECT_DOCUMENT).isAncestorOf(self.window.adf_model))
         self.assertTrue(self.window.desk_pages.widget(DeskPage.PRESETS).isAncestorOf(self.window.preset_editor))
+        icons = [
+            self.window.desk_nav.button(page).icon().pixmap(16, 16).toImage()
+            for page in (DeskPage.PROJECT_SOURCES, DeskPage.PROJECT_DOCUMENT, DeskPage.PRESETS)
+        ]
+        self.assertTrue(all(not icon.isNull() for icon in icons))
+        self.assertEqual(len({bytes(icon.constBits()) for icon in icons}), 3)
 
     def test_project_picker_contains_projects_and_keeps_new_project_button_visible(self) -> None:
         window = self.window
@@ -222,6 +229,57 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
             self.assertTrue(window.desk_open_folder.isVisible())
             heights.append(window.desk_file_grid.height())
         self.assertGreaterEqual(heights[1] - heights[0], 200)
+
+    def test_radiation_lists_fill_document_page_as_window_grows(self) -> None:
+        window = self.window
+        window.show()
+        window.desk_nav.button(DeskPage.PROJECT_DOCUMENT).click()
+        heights = []
+        for height in (760, 1020):
+            window.resize(1150, height)
+            self.app.processEvents()
+            self.assertTrue(window.radiation_clear_button.isVisible())
+            self.assertEqual(window.radiation_unselected.height(), window.radiation_selected.height())
+            heights.append(window.radiation_selected.height())
+        self.assertGreater(heights[1], 330)
+        self.assertGreaterEqual(heights[1] - heights[0], 240)
+
+    def test_action_buttons_fit_in_the_minimum_window(self) -> None:
+        if self.app.platformName() != "windows":
+            self.skipTest("Requires native Windows font metrics")
+        window = self.window
+        window.resize(window.minimumSize())
+        window.show()
+        for page, buttons in (
+            (DeskPage.GENERATE, (window.desk_validate_project, window.desk_run_actions)),
+            (DeskPage.OUTPUTS, (window.desk_open_folder, window.desk_clear_outputs, window.desk_open_selected)),
+        ):
+            window.desk_nav.button(page).click()
+            self.app.processEvents()
+            page_widget = window.desk_pages.currentWidget()
+            scroll = page_widget if isinstance(page_widget, QScrollArea) else page_widget.findChild(QScrollArea)
+            self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+            for button in buttons:
+                viewport = scroll.viewport()
+                corner = button.mapTo(viewport, button.rect().bottomRight())
+                self.assertTrue(viewport.rect().contains(corner), button.text())
+
+    def test_contextual_help_explains_controls_without_triggering_them(self) -> None:
+        window = self.window
+        window.desk_nav.button(DeskPage.PROJECT_DOCUMENT).click()
+        pane_help = window.radiation_frequency_card.findChild(InfoButton)
+        self.assertEqual(pane_help.accessibleName(), "Help for Radiation pattern frequencies")
+        self.assertIn("Clear selection omits the patterns", pane_help.accessibleDescription())
+        with mock.patch("studio_help.QWhatsThis.showText") as show:
+            pane_help.click()
+        self.assertIn("Project defaults", show.call_args.args[1])
+        self.assertIs(show.call_args.args[2], pane_help)
+        self.assertEqual(window.desk_pages.currentIndex(), DeskPage.PROJECT_DOCUMENT)
+        self.assertTrue(any(
+            hint.accessibleName() == "Help for ADF model"
+            for hint in window.desk_pages.currentWidget().findChildren(InfoButton)
+        ))
+        self.assertTrue(window.preset_editor.findChildren(InfoButton))
 
     def test_configuration_changes_debounce_refresh_work(self) -> None:
         with mock.patch.object(self.window, "refresh_derived_paths") as refresh:

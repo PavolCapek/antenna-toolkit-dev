@@ -123,14 +123,15 @@ python antenna_toolkit_studio.py
 ### 2. Generate the PDF
 
 - With Technical data omitted, the PDF uses the project name and measured values. Missing product fields show placeholders.
-- **Generate** shows **Readiness**, lists required steps, and explains which outputs can be reused. Select **Generate PDF** to build the datasheet.
+- **Generate** shows **Readiness**, lists required steps, and explains which outputs can be reused. Select **Generate PDF** to build the datasheet, or select **Validate project** to check inputs and settings.
 - Use **Show Console** to inspect a failure and **Retry failed step** to resume the build. The last successful PDF remains available in **Output files** during regeneration.
-- **Project actions** contains the full pipeline, standalone stages including Compliance, validation, and output cleanup.
+- **Run actions** in **Generate** contains the full pipeline, standalone stages including Compliance, and recovery runs for failed or out-of-date outputs.
 
 ### 3. Review the result
 
 - Select **Review PDF** from the completed run or **Output files** to inspect the generated PDF using page thumbnails and zoom.
-- **Other generated files** lists workbooks, charts, and radiation pattern exports. Use **Open output folder** in that pane to browse the project directory.
+- **Other generated files** lists workbooks, charts, and radiation pattern exports. Use **Open output folder** to browse the project directory or **Clear generated files** to remove exports for one stage or the whole project.
+- Click an **i** button beside a control for a short explanation.
 
 ### 4. Delete a project
 

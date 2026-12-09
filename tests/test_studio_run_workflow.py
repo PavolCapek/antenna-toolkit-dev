@@ -102,8 +102,9 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertEqual(self.window._project_radiation_frequencies, [4.9, 6.0])
 
     def test_validate_project_shows_dry_run_report(self) -> None:
+        self.window._show_desk_page(DeskPage.GENERATE)
         with mock.patch("antenna_toolkit_studio.QMessageBox.information") as info:
-            self.window.validate_project()
+            self.window.desk_validate_project.click()
 
         info.assert_called_once()
         _parent, title, report = info.call_args.args
@@ -339,14 +340,25 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         self.assertEqual(second, [beam_output])
         output_files.assert_called_once()
 
-    def test_project_actions_include_manual_run_and_recovery(self) -> None:
-        labels = [action.text() for action in self.window.project_more_menu.actions()]
-        self.assertIn("Run Full Pipeline", labels)
-        self.assertIn("Run failed/stale only", labels)
-        self.assertIn("Validate project", labels)
-        self.assertIn("Clear generated files", labels)
-        self.assertFalse(self.window.project_run_needed_action.isEnabled())
-        self.assertEqual(self.window.project_run_compliance_action.text(), "Compliance only")
+    def test_project_run_and_cleanup_actions_appear_on_their_own_pages(self) -> None:
+        window = self.window
+        project_labels = [action.text() for action in window.project_more_menu.actions() if not action.isSeparator()]
+        self.assertEqual(project_labels, [
+            "Rename project", "Duplicate project", "Import bundle", "Export bundle", "Delete project",
+        ])
+        generate = window.desk_pages.widget(DeskPage.GENERATE)
+        self.assertTrue(generate.isAncestorOf(window.desk_run_actions))
+        self.assertTrue(generate.isAncestorOf(window.desk_validate_project))
+        self.assertEqual([action.text() for action in window.desk_run_actions.menu().actions()], [
+            "Run Full Pipeline", "Run failed/stale only", "Run stage",
+        ])
+        self.assertIs(window.desk_validate_project.defaultAction(), window.project_validate_action)
+        self.assertFalse(window.project_run_needed_action.isEnabled())
+        self.assertEqual(window.project_run_compliance_action.text(), "Compliance only")
+        self.assertTrue(window.desk_pages.widget(DeskPage.OUTPUTS).isAncestorOf(window.desk_clear_outputs))
+        self.assertEqual([action.text() for action in window.desk_clear_outputs.menu().actions()], [
+            "Clear all generated files…", "Clear stage outputs",
+        ])
 
     def test_generate_banner_offers_to_open_sources(self) -> None:
         self.window._show_desk_page(DeskPage.GENERATE)
@@ -399,10 +411,12 @@ class StudioRunWorkflowTests(StudioDirtyStateBase):
         actions = self.window.project_stage_cleanup_actions
         self.assertEqual(set(actions), {"beam", "compliance", "extract", "datasheet", "plot", "vswr"})
         self.assertFalse(any(action.isEnabled() for action in actions.values()))
+        self.assertFalse(self.window.desk_clear_outputs.isEnabled())
         with mock.patch.object(self.window, "_stage_output_any_exists", side_effect=lambda key: key == "beam"):
             self.window.refresh_derived_paths()
         self.assertTrue(actions["beam"].isEnabled())
         self.assertFalse(actions["plot"].isEnabled())
+        self.assertTrue(self.window.desk_clear_outputs.isEnabled())
 
     @pytest.mark.export_acceptance
     def test_run_full_queues_datasheet_stage_without_technical_data(self) -> None:

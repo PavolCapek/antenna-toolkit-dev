@@ -4,15 +4,17 @@ from enum import IntEnum
 from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QBoxLayout, QButtonGroup, QFrame, QHeaderView, QHBoxLayout, QLabel,
-    QListWidget, QListWidgetItem, QPushButton, QStackedWidget, QStyle, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QMenu, QPushButton, QStackedWidget, QStyle, QTableWidget,
+    QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
+from studio_help import InfoButton
 from studio_preview import PdfReview
 from studio_run import DATASHEET_STAGES
+from studio_runtime import STAGE_DEFINITIONS
 from studio_support import display_workspace_path, open_in_file_manager
 
 
@@ -32,6 +34,43 @@ class DeskPage(IntEnum):
     PRESETS = 2
     GENERATE = 3
     OUTPUTS = 4
+
+
+PROJECT_NAV_ICON_STROKES = {
+    DeskPage.PROJECT_SOURCES: (
+        ((1.5, 13), (1.5, 4), (5.5, 4), (7.5, 6), (14.5, 6), (14.5, 13), (1.5, 13)),
+        ((8, 7.5), (8, 11)),
+        ((6, 9.5), (8, 11.5), (10, 9.5)),
+    ),
+    DeskPage.PROJECT_DOCUMENT: (
+        ((3.5, 14.5), (3.5, 1.5), (9, 1.5), (12.5, 5), (12.5, 14.5), (3.5, 14.5)),
+        ((9, 1.5), (9, 5), (12.5, 5)),
+        ((6, 8), (10, 8)),
+        ((6, 11), (10, 11)),
+    ),
+    DeskPage.PRESETS: (
+        ((1.5, 4), (14.5, 4)), ((5, 2.5), (5, 5.5)),
+        ((1.5, 8), (14.5, 8)), ((10.5, 6.5), (10.5, 9.5)),
+        ((1.5, 12), (14.5, 12)), ((7, 10.5), (7, 13.5)),
+    ),
+}
+
+
+def project_nav_icon(page: DeskPage, color: QColor) -> QIcon:
+    pixmap = QPixmap(32, 32)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(color, 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    path = QPainterPath()
+    for first, *points in PROJECT_NAV_ICON_STROKES[page]:
+        path.moveTo(*first)
+        for point in points:
+            path.lineTo(*point)
+    painter.drawPath(path)
+    painter.end()
+    return QIcon(pixmap)
 
 
 def datasheet_template_label(filename: str) -> str:
@@ -54,15 +93,27 @@ def detail(text: str = "") -> QLabel:
     return label
 
 
-def panel(title: str = "") -> tuple[QFrame, QVBoxLayout]:
+def panel(title: str = "", *, help_text: str = "") -> tuple[QFrame, QVBoxLayout]:
     frame = QFrame()
     frame.setObjectName("deskPanel")
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(16, 14, 16, 14)
     layout.setSpacing(10)
-    if title:
+    if help_text:
+        header = QHBoxLayout()
+        header.addWidget(heading(title), 1)
+        header.addWidget(InfoButton(title, help_text))
+        layout.addLayout(header)
+    elif title:
         layout.addWidget(heading(title))
     return frame, layout
+
+
+def menu_button(title: str) -> tuple[QToolButton, QMenu]:
+    button = QToolButton(text=title, popupMode=QToolButton.InstantPopup)
+    menu = QMenu(button)
+    button.setMenu(menu)
+    return button, menu
 
 
 def table(headers: tuple[str, ...], stretch: int, grid: QTableWidget | None = None) -> QTableWidget:
@@ -99,8 +150,7 @@ class FrequencyList(QListWidget):
 
     def __init__(self, label: str):
         super().__init__(accessibleName=label)
-        self.setMinimumHeight(190)
-        self.setMaximumHeight(330)
+        self.setMinimumHeight(140)
         self._frequencies: tuple[tuple[float, bool], ...] = ()
         self.itemClicked.connect(self._transfer_item)
 
@@ -222,7 +272,12 @@ class GenerationDeskMixin:
         project_label = detail("Active project")
         project_label.setBuddy(self.project_combo)
         self.project_combo.setAccessibleName("Active project")
-        navigation.addWidget(project_label)
+        project_selector_header = QHBoxLayout()
+        project_selector_header.addWidget(project_label, 1)
+        project_selector_header.addWidget(InfoButton(
+            "Active project", "Choose a saved project to work on. Use New Project to add one, or Project actions to manage saved projects.",
+        ))
+        navigation.addLayout(project_selector_header)
         navigation.addWidget(self.project_combo)
         self.desk_new_project = QPushButton("New Project")
         self.desk_new_project.setObjectName("primaryButton")
@@ -247,6 +302,9 @@ class GenerationDeskMixin:
         setup_header.addLayout(title_block, 1)
         self.desk_apply_preset = QPushButton("Use preset…")
         self.desk_apply_preset.clicked.connect(self._choose_and_apply_preset)
+        setup_header.addWidget(InfoButton(
+            "Project settings", "Use preset previews and links shared settings. Save project keeps the selected inputs and document settings.",
+        ))
         setup_header.addWidget(self.desk_apply_preset)
         setup_header.addWidget(self.project_save_button)
         workspace_layout.addWidget(self.desk_project_header)
@@ -268,9 +326,9 @@ class GenerationDeskMixin:
 
         self.desk_nav = QButtonGroup(self)
         for page, name, icon in (
-            (DeskPage.PROJECT_SOURCES, "Project Sources", QStyle.SP_DirIcon),
-            (DeskPage.PROJECT_DOCUMENT, "Project Document", QStyle.SP_FileIcon),
-            (DeskPage.PRESETS, "Presets", QStyle.SP_FileDialogDetailedView),
+            (DeskPage.PROJECT_SOURCES, "Project Sources", None),
+            (DeskPage.PROJECT_DOCUMENT, "Project Document", None),
+            (DeskPage.PRESETS, "Presets", None),
             (DeskPage.GENERATE, "Generate", QStyle.SP_MediaPlay),
             (DeskPage.OUTPUTS, "Output files", QStyle.SP_FileIcon),
         ):
@@ -279,7 +337,8 @@ class GenerationDeskMixin:
             button.setCheckable(True)
             navigation.addWidget(button)
             self.desk_nav.addButton(button, page)
-            button.setProperty("standardIcon", int(icon))
+            if icon is not None:
+                button.setProperty("standardIcon", int(icon))
         self.desk_nav.button(DeskPage.PROJECT_SOURCES).setChecked(True)
         self.desk_nav.idClicked.connect(self._show_desk_page)
         navigation.addStretch(1)
@@ -293,13 +352,18 @@ class GenerationDeskMixin:
         self.desk_pages.currentChanged.connect(self._sync_desk_navigation)
 
     def refresh_desk_icons(self) -> None:
+        color = self.palette().text().color()
         for button in self.desk_nav.buttons():
+            page = DeskPage(self.desk_nav.id(button))
+            if page in PROJECT_NAV_ICON_STROKES:
+                button.setIcon(project_nav_icon(page, color))
+                continue
             native = self.style().standardIcon(QStyle.StandardPixmap(button.property("standardIcon")))
             pixmap = native.pixmap(16, 16)
             if not pixmap.isNull():
                 painter = QPainter(pixmap)
                 painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
-                painter.fillRect(pixmap.rect(), self.palette().text().color())
+                painter.fillRect(pixmap.rect(), color)
                 painter.end()
                 button.setIcon(QIcon(pixmap))
 
@@ -436,8 +500,30 @@ class GenerationDeskMixin:
 
     def build_desk_generate(self, layout: QVBoxLayout) -> None:
         layout.addWidget(heading("Generate datasheet", page=True))
+        header = QHBoxLayout()
         self.desk_generate_project = detail()
-        layout.addWidget(self.desk_generate_project)
+        header.addWidget(self.desk_generate_project, 1)
+        header.addWidget(InfoButton(
+            "Run actions", "Validate project checks inputs and settings before a run. Run actions lets you build everything, run one stage, or retry failed or stale outputs.",
+        ))
+        self.project_validate_action = QAction("Validate project", self)
+        self.project_validate_action.triggered.connect(self.validate_project)
+        self.desk_validate_project = QToolButton()
+        self.desk_validate_project.setDefaultAction(self.project_validate_action)
+        header.addWidget(self.desk_validate_project)
+        self.desk_run_actions, run_menu = menu_button("Run actions")
+        run_menu.setToolTipsVisible(True)
+        self.project_run_full_action = run_menu.addAction("Run Full Pipeline", self.run_full)
+        self.project_run_needed_action = run_menu.addAction("Run failed/stale only", self.run_needed_outputs)
+        self.project_run_menu = run_menu.addMenu("Run stage")
+        self.project_run_beam_action = self.project_run_menu.addAction("Workbook only", self.run_beam)
+        self.project_run_compliance_action = self.project_run_menu.addAction("Compliance only", self.run_compliance)
+        self.project_run_extract_action = self.project_run_menu.addAction("Extract data", self.run_extract)
+        self.project_run_plot_action = self.project_run_menu.addAction("Plots only", self.run_plot)
+        self.project_run_vswr_action = self.project_run_menu.addAction("VSWR only", self.run_vswr)
+        self.project_run_datasheet_action = self.project_run_menu.addAction("Datasheet only", self.run_datasheet)
+        header.addWidget(self.desk_run_actions)
+        layout.addLayout(header)
         banner, banner_layout = panel()
         self.desk_banner = banner
         banner_row = QHBoxLayout()
@@ -456,14 +542,18 @@ class GenerationDeskMixin:
         banner_layout.addWidget(self.busy)
         layout.addWidget(banner)
 
-        steps, steps_layout = panel("Build steps")
+        steps, steps_layout = panel(
+            "Build steps", help_text="See which steps will run and which files can be reused. If a step fails, open Show Console for details.",
+        )
         self.desk_build_grid = table(("Step", "Status", "Details"), 2)
         self.desk_build_grid.setAccessibleName("Datasheet build steps")
         self.desk_build_grid.setSelectionMode(QAbstractItemView.NoSelection)
         self.desk_build_grid.setRowCount(len(DATASHEET_STAGES))
         self.desk_build_grid.setMinimumHeight(232)
         steps_layout.addWidget(self.desk_build_grid)
-        self.desk_readiness, readiness_layout = panel("Readiness")
+        self.desk_readiness, readiness_layout = panel(
+            "Readiness", help_text="Check that the inputs and PDF template are available, and see which preset the project uses.",
+        )
         self.desk_source_checks = [detail() for _ in range(4)]
         for label in self.desk_source_checks:
             readiness_layout.addWidget(label)
@@ -573,7 +663,9 @@ class GenerationDeskMixin:
         self.desk_output_location = detail()
         title.addWidget(self.desk_output_location)
         layout.addLayout(title)
-        pdf, pdf_layout = panel("Datasheet PDF")
+        pdf, pdf_layout = panel(
+            "Datasheet PDF", help_text="Review the last PDF in Studio or open it in your default PDF viewer.",
+        )
         pdf_row = QHBoxLayout()
         info = QVBoxLayout()
         self.desk_output_pdf = heading("No PDF generated")
@@ -591,23 +683,34 @@ class GenerationDeskMixin:
         pdf_row.addWidget(self.desk_review_button)
         pdf_layout.addLayout(pdf_row)
         layout.addWidget(pdf)
-        self.desk_other_files, other_layout = panel("Other generated files")
+        self.desk_other_files, other_layout = panel(
+            "Other generated files",
+            help_text="Select a file to open it. Clear generated files removes exports for one stage or for the whole project and keeps your inputs and settings.",
+        )
         self.desk_file_grid = table(("Output", "File", "Status"), 1)
         self.desk_file_grid.setAccessibleName("Generated project files")
-        self.desk_file_grid.setMinimumHeight(160)
+        self.desk_file_grid.setMinimumHeight(120)
         self.desk_file_grid.setSelectionMode(QAbstractItemView.SingleSelection)
         self.desk_file_grid.cellDoubleClicked.connect(lambda row, _column: self._open_output_row(row))
         self.desk_file_grid.itemSelectionChanged.connect(self._refresh_output_open_button)
-        other_layout.addWidget(self.desk_file_grid, 1)
         file_actions = QHBoxLayout()
         self.desk_open_folder = QPushButton("Open output folder")
         self.desk_open_folder.clicked.connect(self._open_desk_folder)
         file_actions.addWidget(self.desk_open_folder)
+        self.desk_clear_outputs, clear_menu = menu_button("Clear generated files")
+        self.project_delete_outputs_action = clear_menu.addAction("Clear all generated files…", self.delete_all_outputs)
+        stage_cleanup = clear_menu.addMenu("Clear stage outputs")
+        self.project_stage_cleanup_actions = {
+            key: stage_cleanup.addAction(label, lambda key=key: self.delete_stage_output(key))
+            for key, label in STAGE_DEFINITIONS
+        }
+        file_actions.addWidget(self.desk_clear_outputs)
         file_actions.addStretch(1)
         self.desk_open_selected = QPushButton("Open selected file")
         self.desk_open_selected.clicked.connect(lambda: self._open_output_row(self.desk_file_grid.currentRow()))
         file_actions.addWidget(self.desk_open_selected)
         other_layout.addLayout(file_actions)
+        other_layout.addWidget(self.desk_file_grid, 1)
         layout.addWidget(self.desk_other_files, 1)
 
     def _refresh_desk_outputs(self, pdf_stale: bool) -> None:
