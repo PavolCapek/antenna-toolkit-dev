@@ -10,6 +10,7 @@ This Windows PySide6 app processes CST far-field `.ffs` exports and Touchstone `
 - `beamwidth_xlsx.py` builds the beam workbook and pattern exports. `adf_export.py` writes one NSMA ADF envelope per project under `radiaiton pattern files/adf/`. The Standards Compliance min/max fields select the included samples in GHz. A zero bound is unrestricted. ADF gain headers use directivity, and frequency headers report the actual included band in MHz.
 - `compliance_report.py` generates ETSI/FCC results. `extract_data_xlsx.py` summarizes far-field and Touchstone metrics. `plot.py` and `plot_vswr.py` generate chart assets.
 - `datasheet_pdf.py` assembles template PDFs from the Extract workbook, plot assets, and technical data. `datasheet/models.py` formats performance fields. A cut without a downward threshold crossing can leave a beamwidth blank in Extract. The datasheet shows `N/A` for that individual value and retains the other thresholds and polarizations.
+- Netqui and RFE PDF generation report the section and first row that exceeds the existing table or continuation layout, including text that would be clipped. The stage fails before publishing and Studio keeps the previous PDF available.
 
 ## Studio settings and run readiness
 
@@ -38,3 +39,7 @@ The PySide6 app opens in Generation Desk with **Project**, **Presets**, **Genera
 ## Verification
 
 Run `python tools/test_targeted.py` for relevant checks and `python -m pytest -m export_acceptance -q` for export changes. Generation Desk regression coverage is in `tests/test_generation_desk.py`. Keep Qt workflow tests targeted and run them sequentially. To verify recovery with the same project, use **Show Console**, fix the reported issue, then select **Retry failed step**.
+
+The bundled-template visual test compares full rendered pages for Netqui and RFE with fixtures in `tests/fixtures/datasheet_pages/`. It generates its own workbooks and plots, fixes the export date, and covers automatic, explicit, and empty radiation selections, wrapped values, and RFE continuation pages. Install the reference renderer versions with `python -m pip install -r requirements.txt -r tests/fixtures/datasheet_pages/requirements.txt` for exact comparisons.
+
+For an approved design change, set `$env:UPDATE_DATASHEET_BASELINES = '1'` and run `python -m pytest tests/test_datasheet_pdf.py::DatasheetPdfTests::test_bundled_templates_match_approved_page_images -q`. Remove the flag with `Remove-Item Env:UPDATE_DATASHEET_BASELINES`, review the changed page images, and rerun the comparison.

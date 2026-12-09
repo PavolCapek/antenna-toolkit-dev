@@ -287,6 +287,13 @@ def _wrap_text_to_width(text: str, font: fitz.Font, font_size: float, max_width:
     return lines or [""]
 
 
+def _table_overflow(section: str, label: str) -> ValueError:
+    return ValueError(
+        f"{section} row '{label}' does not fit the datasheet layout. "
+        "Shorten the label or value, or remove optional rows."
+    )
+
+
 def _insert_wrapped_text(
     page: fitz.Page,
     rect: fitz.Rect,
@@ -297,6 +304,7 @@ def _insert_wrapped_text(
     font_size: float,
     color: tuple[float, float, float],
     registered_fonts: set[str],
+    table_row: tuple[str, str],
     center_vertically: bool = False,
     vertical_offset: float = 0.0,
     line_height_factor: float = 1.2,
@@ -314,11 +322,13 @@ def _insert_wrapped_text(
         first_baseline = rect.y0 + max(0.0, (rect.height - total_height) / 2.0) + ascender * font_size + vertical_offset
     else:
         first_baseline = (rect.y0 + font_size) if origin is None else origin[1]
-    max_baseline = rect.y1 + 0.8
+    last_baseline = first_baseline + (len(lines) - 1) * line_height
+    if last_baseline > rect.y1 + 0.8 or any(
+        font.text_length(line, fontsize=font_size) > rect.x1 - x + 0.8 for line in lines
+    ):
+        raise _table_overflow(*table_row)
     for index, line in enumerate(lines):
         baseline = first_baseline + (index * line_height)
-        if baseline > max_baseline and index > 0:
-            break
         page.insert_text(
             (x, baseline),
             line,
@@ -385,6 +395,9 @@ def _insert_replacement_slot_text(
 ) -> None:
     pdf_font_name, fontfile, font_path = _register_pdf_font(page, slot.font_name, registered_fonts, required_text=text)
     fontsize = _fit_font_size(text, slot, font_path)
+    font = _measurement_font(pdf_font_name, fontfile)
+    if len(text.splitlines()) > 1 or font.text_length(text, fontsize=fontsize) > slot.max_width + 0.8:
+        raise _table_overflow("Performance", slot.label)
     result = page.insert_text(
         slot.origin,
         text,
@@ -680,6 +693,7 @@ def _draw_technical_data_row(
 ) -> None:
     label_rect = fitz.Rect(38.0, rect.y0, 136.0, rect.y1)
     value_rect = fitz.Rect(140.0, rect.y0, table_right, rect.y1)
+    table_row = ("Technical Data", label)
     _insert_wrapped_text(
         page,
         label_rect,
@@ -690,6 +704,7 @@ def _draw_technical_data_row(
         color=label_color,
         registered_fonts=registered_fonts,
         center_vertically=True,
+        table_row=table_row,
     )
     text, is_missing = _text_or_placeholder(value)
     _insert_wrapped_text(
@@ -702,6 +717,7 @@ def _draw_technical_data_row(
         color=MISSING_VALUE_COLOR if is_missing else value_color,
         registered_fonts=registered_fonts,
         center_vertically=True,
+        table_row=table_row,
     )
     page.draw_line(
         (36.638, rect.y1),
@@ -831,8 +847,11 @@ def _replace_technical_table(
         )
         extra_specs.append((entry, row_height))
 
-    for _slot, _text, _is_missing, row_height in row_specs:
+    fixed_rows_limit = region[1] if region else bottom_limit
+    for slot, _text, _is_missing, row_height in row_specs:
         dynamic_bottom = y + row_height
+        if dynamic_bottom > fixed_rows_limit:
+            raise _table_overflow("Technical Data", slot.label)
         y = dynamic_bottom
     for entry, row_height in extra_specs:
         if y + row_height > bottom_limit:
@@ -860,6 +879,7 @@ def _replace_technical_table(
         label_rect = fitz.Rect(slot.label_rect.x0, row_rect.y0, slot.value_rect.x0 - 4.0, row_rect.y1)
         value_rect = fitz.Rect(slot.value_rect.x0, row_rect.y0, slot.value_rect.x1, row_rect.y1)
         font_size = _technical_table_font_size(slot.value_font_size, layout_mode)
+        table_row = ("Technical Data", slot.label)
         _insert_wrapped_text(
             page,
             label_rect,
@@ -870,6 +890,7 @@ def _replace_technical_table(
             color=slot.label_color,
             registered_fonts=registered_fonts,
             center_vertically=True,
+            table_row=table_row,
         )
         _insert_wrapped_text(
             page,
@@ -881,6 +902,7 @@ def _replace_technical_table(
             color=MISSING_VALUE_COLOR if is_missing else slot.value_color,
             registered_fonts=registered_fonts,
             center_vertically=True,
+            table_row=table_row,
         )
         page.draw_line((table_left, row_rect.y1), (table_right, row_rect.y1), color=line_color, width=0.25, overlay=True)
         y = row_rect.y1
@@ -922,7 +944,7 @@ def _insert_technical_continuation_page(
     row_height = 16.0
     for entry in entries:
         if y + row_height > page.rect.y1 - 58.0:
-            break
+            raise _table_overflow("Technical Data", entry.label)
         _draw_technical_data_row(
             page,
             entry.label,
@@ -963,29 +985,35 @@ def _insert_performance_extra_rows(
     table_right = min(page.rect.x1 - 20.0, max(value_x + prototype.max_width, value_x + 160.0))
     y = prototype.origin[1] + row_height
     remaining: list[TechnicalDataEntry] = []
-    for row in extras:
-        if y + row_height > page.rect.y1 - 58.0:
-            remaining.append(row)
-            continue
-        pdf_font_name, fontfile, _font_path = _register_pdf_font(page, prototype.font_name, registered_fonts, required_text=row.label)
-        page.insert_text(
-            (label_x, y),
-            row.label,
-            fontsize=prototype.font_size,
-            fontname=pdf_font_name,
-            fontfile=fontfile,
-            color=prototype.color,
+
+    def draw_row(target: fitz.Page, row: TechnicalDataEntry, baseline: float) -> None:
+        pdf_font_name, fontfile, font_path = _register_pdf_font(
+            target, prototype.font_name, registered_fonts, required_text=row.label,
+        )
+        font = _measurement_font(pdf_font_name, str(font_path) if font_path else None)
+        if font.text_length(row.label, fontsize=prototype.font_size) > value_x - label_x:
+            raise _table_overflow("Performance", row.label)
+        target.insert_text(
+            (label_x, baseline), row.label, fontsize=prototype.font_size, fontname=pdf_font_name,
+            fontfile=fontfile, color=prototype.color,
         )
         _insert_wrapped_text(
-            page,
-            fitz.Rect(value_x, y - prototype.font_size, table_right, y + row_height - prototype.font_size),
+            target,
+            fitz.Rect(value_x, baseline - prototype.font_size, table_right, baseline + row_height - prototype.font_size),
             row.value,
-            origin=(value_x, y),
+            origin=(value_x, baseline),
             font_name=prototype.font_name,
             font_size=prototype.font_size,
             color=prototype.color,
             registered_fonts=registered_fonts,
+            table_row=("Performance", row.label),
         )
+
+    for row in extras:
+        if y + row_height > page.rect.y1 - 58.0:
+            remaining.append(row)
+            continue
+        draw_row(page, row, y)
         y += row_height
 
     if not remaining:
@@ -997,19 +1025,8 @@ def _insert_performance_extra_rows(
     y = 78.0
     for row in remaining:
         if y + row_height > continuation.rect.y1 - 58.0:
-            break
-        row_font_name, row_fontfile, _row_font_path = _register_pdf_font(continuation, prototype.font_name, registered_fonts, required_text=row.label)
-        continuation.insert_text((label_x, y), row.label, fontsize=prototype.font_size, fontname=row_font_name, fontfile=row_fontfile, color=prototype.color)
-        _insert_wrapped_text(
-            continuation,
-            fitz.Rect(value_x, y - prototype.font_size, table_right, y + row_height - prototype.font_size),
-            row.value,
-            origin=(value_x, y),
-            font_name=prototype.font_name,
-            font_size=prototype.font_size,
-            color=prototype.color,
-            registered_fonts=registered_fonts,
-        )
+            raise _table_overflow("Performance", row.label)
+        draw_row(continuation, row, y)
         y += row_height
 
 
@@ -1202,10 +1219,14 @@ def _replace_netqui_table(
             fill=(1.0, 1.0, 1.0),
             overlay=True,
         )
+        section = "Electrical Data" if group[0].label_rect.x0 < 280.0 else "Mechanical Data"
         offset = 0.0
         for slot, text, is_missing, is_performance, row_height, _key in rows:
             y = slot.value_rect.y0 + offset
             row_rect = fitz.Rect(table_left, y, table_right, y + row_height)
+            table_row = (section, slot.label)
+            if row_rect.y1 > bottom_y:
+                raise _table_overflow(*table_row)
             label_rect = fitz.Rect(slot.label_rect.x0, row_rect.y0, slot.label_rect.x1, row_rect.y1)
             value_rect = fitz.Rect(slot.value_rect.x0, row_rect.y0, slot.value_rect.x1, row_rect.y1)
             _insert_wrapped_text(
@@ -1219,6 +1240,7 @@ def _replace_netqui_table(
                 registered_fonts=registered_fonts,
                 center_vertically=True,
                 vertical_offset=NETQUI_TABLE_VERTICAL_OFFSET,
+                table_row=table_row,
             )
             value_color = MISSING_VALUE_COLOR if is_missing else (0.0, 0.0, 0.0)
             _insert_wrapped_text(
@@ -1233,6 +1255,7 @@ def _replace_netqui_table(
                 center_vertically=True,
                 vertical_offset=NETQUI_TABLE_VERTICAL_OFFSET,
                 line_height_factor=1.3,
+                table_row=table_row,
             )
             page.draw_line(
                 (table_left, row_rect.y1),
@@ -5006,9 +5029,6 @@ def build_datasheet_pdf(
     emit_progress("datasheet", 1, total_steps, f"Loading {extract_workbook.name}")
     template = template.resolve()
     output = output.resolve()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    stage = StageWorkspace(output.parent, "datasheet")
-    staged_output = stage.path(output.name)
 
     with fitz.open(template) as doc:
         context = build_render_context(
@@ -5088,6 +5108,7 @@ def build_datasheet_pdf(
                         color=MISSING_VALUE_COLOR if is_missing else slot.color,
                         registered_fonts=registered_fonts,
                         center_vertically=True,
+                        table_row=("Performance", label),
                     )
                 else:
                     _insert_replacement_slot_text(page, slot, text, registered_fonts=registered_fonts)
@@ -5130,9 +5151,11 @@ def build_datasheet_pdf(
         if hasattr(doc, "set_xml_metadata"):
             doc.set_xml_metadata(_build_xmp_metadata(output_metadata, now, now))
         emit_progress("datasheet", total_steps, total_steps, f"Saving {output.name}")
-        doc.save(staged_output, garbage=3, deflate=True)
+        stage = StageWorkspace(output.parent, "datasheet")
+        doc.save(stage.path(output.name), garbage=3, deflate=True)
 
-    stage.publish([output.name])
+    with stage:
+        stage.publish([output.name])
 
     return replacements
 

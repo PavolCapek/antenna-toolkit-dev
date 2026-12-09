@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime
+from importlib.metadata import version
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 import fitz
 import pandas as pd
@@ -50,6 +55,7 @@ from datasheet_pdf import (
     build_datasheet_pdf,
     build_replacements_from_workbook,
     load_technical_data_workbook,
+    main as datasheet_main,
 )
 from datasheet.templates import (
     NETQUI_1POL_PLACEHOLDER_TEMPLATE_ADAPTER,
@@ -63,6 +69,7 @@ from datasheet.templates import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MYRIAD_REGULAR = REPO_ROOT / "Fonts" / "Myriad Pro" / "MYRIADPRO-REGULAR.OTF"
+BASELINE_DIR = Path(__file__).resolve().parent / "fixtures" / "datasheet_pages"
 
 
 FIELD_ROWS = [
@@ -488,6 +495,142 @@ class DatasheetPdfTests(unittest.TestCase):
 
     def _write_technical_workbook(self, rows: list[tuple[object, object]]) -> None:
         pd.DataFrame(rows).to_excel(self.technical_workbook, sheet_name="Sheet1", index=False, header=False)
+
+    @pytest.mark.export_acceptance
+    def test_bundled_templates_match_approved_page_images(self) -> None:
+        # Distinct colors make plot slots and frequency ordering visible in the snapshots.
+        for plane, folder, colors in (
+            ("azimuth", self.polar_azimuth_dir, ("#008c99", "#3355cc")),
+            ("elevation", self.polar_elevation_dir, ("#994455", "#aa7711")),
+        ):
+            for frequency, color in zip((4.9, 6.0), colors):
+                self._write_svg(folder / f"extract-polar-{plane}-{frequency:.3f}-GHz.svg", color, 140, 140)
+        for frequency, color in ((5.3, "#006677"), (5.7, "#cc9966"), (6.6, "#663344")):
+            path = self.polar_combined_eh_dir / f"extract-polar-{frequency:.3f}-GHz-e-h-plane-combined.svg"
+            self._write_svg(path, color, 140, 140)
+        legend_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="140" height="48" viewBox="0 0 140 48">'
+            '<path d="M5 14h26 M5 32h26" stroke="#146a98" stroke-width="2"/>'
+            '<path d="M37 14h84 M37 32h68" stroke="#434955" stroke-width="2"/>'
+            '</svg>'
+        )
+        charts = [self.gain_svg, self.vswr_svg, self.beamwidth_svg, self.beamwidth_e_plane_h_svg, self.beamwidth_h_plane_h_svg]
+        for folder in (self.polar_azimuth_dir, self.polar_elevation_dir, self.polar_combined_eh_dir):
+            charts.extend(path for path in folder.glob("*.svg") if not path.stem.endswith("-legend"))
+        for chart in charts:
+            chart.with_stem(f"{chart.stem}-legend").write_text(legend_svg, encoding="utf-8")
+        rows = [
+            ("Section", "Label", "Value"),
+            ("Technical Data", "Antenna Name", "Baseline Antenna"),
+            ("Technical Data", "Product ID", "BASE-5800"),
+            ("Mechanical Data", "Weight", "4.2 kg (including the adjustable mast mounting bracket)"),
+            ("Mechanical Data", "RF Connection", "2x N-type female connectors with weatherproof caps"),
+        ]
+        pd.DataFrame(rows).to_excel(self.technical_workbook, index=False, header=False)
+        continuation_workbook = self.root / "technical-continuation.xlsx"
+        extra_rows = [("Mechanical Data", f"Option {i:02}", f"Accessory {i:02}") for i in range(1, 13)]
+        pd.DataFrame([*rows, *extra_rows]).to_excel(continuation_workbook, index=False, header=False)
+
+        update = os.environ.get("UPDATE_DATASHEET_BASELINES") == "1"
+        render_requirements = BASELINE_DIR / "requirements.txt"
+        versions = [line.split("==") for line in render_requirements.read_text(encoding="utf-8").splitlines()]
+        installed = ", ".join(f"{package}=={version(package)}" for package, _ in versions)
+        if update:
+            self.assertEqual(installed, ", ".join(f"{package}=={pin}" for package, pin in versions))
+        fixed_time = datetime(2025, 6, 15, 12).astimezone()
+        for style, name, selected, workbook in (
+            ("rfe", "automatic", None, self.technical_workbook),
+            ("rfe", "selected", [4.9, 5.5, 6.0], continuation_workbook),
+            ("rfe", "empty", [], None),
+            ("netqui", "automatic", None, self.technical_workbook),
+            ("netqui", "selected", [4.9, 5.3, 6.0], self.technical_workbook),
+            ("netqui", "empty", [], None),
+        ):
+            with self.subTest(style=style, radiation=name):
+                template_name = "Datasheet - RFE.pdf" if style == "rfe" else "Datasheet - Netqui - 1Pol.pdf"
+                with patch("datasheet_pdf.datetime") as clock:
+                    clock.now.return_value = fixed_time
+                    build_datasheet_pdf(
+                        self.output_pdf,
+                        REPO_ROOT / "Templates" / template_name,
+                        self.extract_workbook,
+                        workbook,
+                        project_name="Baseline Antenna",
+                        radiation_frequencies_ghz=selected,
+                    )
+                reference = BASELINE_DIR / style / name
+                with fitz.open(self.output_pdf) as doc:
+                    if style == "rfe" and name == "selected":
+                        self.assertIn("Option 12", doc[1].get_text())
+                        self.assertIn("ANTENNA GAIN", doc[2].get_text())
+                        self.assertIn("AZIMUTH PATTERN", doc[3].get_text())
+                    paths = [reference / f"page-{number:02}.png" for number in range(1, doc.page_count + 1)]
+                    if update:
+                        reference.mkdir(parents=True, exist_ok=True)
+                        for obsolete in set(reference.glob("page-*.png")) - set(paths):
+                            obsolete.unlink()
+                    else:
+                        self.assertEqual(sorted(reference.glob("page-*.png")), paths, "Page count changed")
+                    for page, path in zip(doc, paths):
+                        actual = page.get_pixmap(alpha=False)
+                        if update:
+                            actual.save(path)
+                        else:
+                            expected = fitz.Pixmap(path)
+                            self.assertEqual((actual.width, actual.height), (expected.width, expected.height))
+                            self.assertTrue(
+                                actual.samples == expected.samples,
+                                f"{path.relative_to(BASELINE_DIR)}: page image differs. Renderer: {installed}. "
+                                f"For an exact comparison install {render_requirements.relative_to(REPO_ROOT)}.",
+                            )
+
+    @pytest.mark.export_acceptance
+    def test_table_overflow_fails_cli_and_preserves_published_pdf(self) -> None:
+        with fitz.open() as previous_pdf:
+            previous_pdf.new_page().insert_text((36, 36), "Last successful export")
+            published = previous_pdf.tobytes()
+        for template_name, section, label, values in (
+            ("Datasheet - RFE.pdf", "Mechanical Data", "Audit Attribute", ["Audit value"] * 80),
+            ("Datasheet - Netqui - 1Pol.pdf", "Mechanical Data", "Audit Attribute", ["Audit value"] * 80),
+            ("Datasheet - RFE.pdf", "Performance", "Audit Attribute", ["Audit value"] * 80),
+            ("Datasheet - Netqui - 1Pol.pdf", "Electrical Data", "Audit Attribute", ["Audit value"] * 80),
+            ("Datasheet - RFE.pdf", "Mechanical Data", "Accessory", ["Weatherproof bracket " * 50]),
+            ("Datasheet - Netqui - 1Pol.pdf", "Mechanical Data", "Accessory", ["W" * 100]),
+        ):
+            with self.subTest(template=template_name, section=section, rows=len(values)):
+                self.output_pdf.write_bytes(published)
+                rows = [(section, f"{label} {index:02}", value) for index, value in enumerate(values, 1)]
+                pd.DataFrame([("Section", "Label", "Value"), *rows]).to_excel(
+                    self.technical_workbook, index=False, header=False,
+                )
+                args = [
+                    "datasheet_pdf.py", str(self.output_pdf),
+                    "--template", str(REPO_ROOT / "Templates" / template_name),
+                    "--extract-workbook", str(self.extract_workbook),
+                    "--technical-data-workbook", str(self.technical_workbook),
+                    "--radiation-frequencies-ghz", "",
+                ]
+                console = StringIO()
+                with patch("sys.argv", args), redirect_stdout(console):
+                    exit_code = datasheet_main()
+                self.assertEqual(exit_code, 1, console.getvalue())
+                reported_section = "Technical Data" if "RFE" in template_name and section == "Mechanical Data" else section
+                self.assertRegex(console.getvalue(), rf"ERROR: {reported_section} row '{label} \d+'")
+                self.assertEqual(self.output_pdf.read_bytes(), published)
+                self.assertFalse(list(self.root.glob(".datasheet-staging-*")))
+
+    @pytest.mark.export_acceptance
+    def test_rfe_rejects_long_workbook_value_in_fixed_performance_slot(self) -> None:
+        self._write_technical_workbook([("Polarization", "W" * 100)])
+        with self.assertRaisesRegex(ValueError, "Performance row 'Polarization' does not fit"):
+            build_datasheet_pdf(
+                self.output_pdf,
+                REPO_ROOT / "Templates" / "Datasheet - RFE.pdf",
+                self.extract_workbook,
+                self.technical_workbook,
+                radiation_frequencies_ghz=[],
+            )
+        self.assertFalse(self.output_pdf.exists())
 
     @pytest.mark.export_acceptance
     def test_bundled_templates_use_placeholders_without_technical_data(self) -> None:
