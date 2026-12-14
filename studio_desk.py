@@ -7,7 +7,7 @@ from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QBoxLayout, QButtonGroup, QFrame, QHeaderView, QHBoxLayout, QLabel,
-    QListWidget, QListWidgetItem, QMenu, QPushButton, QStackedWidget, QStyle, QTableWidget,
+    QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea, QStackedWidget, QStyle, QTableWidget,
     QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -35,6 +35,7 @@ class DeskPage(IntEnum):
     PRESETS = 2
     GENERATE = 3
     OUTPUTS = 4
+    NETSIM = 5
 
 
 PROJECT_NAV_ICON_STROKES = {
@@ -322,7 +323,10 @@ class GenerationDeskMixin:
         presets_layout.setContentsMargins(18, 12, 18, 10)
         presets_layout.addWidget(heading("Presets", page=True))
         presets_layout.addWidget(self.preset_section, 1)
-        for page in (sources_page, document_page, presets, generate_page, self.desk_outputs):
+        netsim_scroll = QScrollArea()
+        netsim_scroll.setWidgetResizable(True)
+        netsim_scroll.setWidget(self.netsim_page)
+        for page in (sources_page, document_page, presets, generate_page, self.desk_outputs, netsim_scroll):
             self.desk_pages.addWidget(page)
 
         self.desk_nav = QButtonGroup(self)
@@ -332,6 +336,7 @@ class GenerationDeskMixin:
             (DeskPage.PRESETS, "Presets", None),
             (DeskPage.GENERATE, "Generate", QStyle.SP_MediaPlay),
             (DeskPage.OUTPUTS, "Output files", QStyle.SP_FileIcon),
+            (DeskPage.NETSIM, "NetSim Export", QStyle.SP_DialogSaveButton),
         ):
             button = QPushButton(name)
             button.setObjectName("deskNav")
@@ -372,7 +377,8 @@ class GenerationDeskMixin:
         if index == DeskPage.OUTPUTS:
             self._show_desk_outputs()
         self.desk_pages.setCurrentIndex(index)
-        self.refresh_derived_paths()
+        if index != DeskPage.NETSIM:
+            self.refresh_derived_paths()
 
     def _sync_desk_navigation(self, index: int) -> None:
         button = self.desk_nav.button(index)
@@ -385,6 +391,8 @@ class GenerationDeskMixin:
             self.store.set("desk_setup_section", "Project")
         elif index == DeskPage.PRESETS:
             self.store.set("desk_setup_section", "Presets")
+        # Project readiness and save state do not apply to the standalone exporter.
+        self.statusBar().setVisible(index != DeskPage.NETSIM)
         self.project_save_state_indicator.setVisible(index != DeskPage.PRESETS)
 
     def _focus_desk_issue(self, code: str) -> None:

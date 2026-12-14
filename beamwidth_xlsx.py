@@ -42,15 +42,17 @@ Examples:
 from __future__ import annotations
 import argparse
 import csv
-import json
 import math
-import uuid
 from pathlib import Path
 from typing import Optional, Tuple
 
 import numpy as np
 from adf_export import ADFSample, adf_port_label, build_adf_document, parse_port_labels, sample_from_rows, write_adf_file
 from far_field import FFSParseError, read_ffs_blocks, read_ffs_broadband, sample_columns
+from netsim_export import (
+    field_power_grid, frequency_mhz_value, interpolate_netsim_gain_grid,
+    netsim_pattern, retained_netsim_id, write_netsim_file,
+)
 from pipeline.atomic import StageWorkspace
 from pipeline.progress import emit_progress
 from pipeline.stages import BEAM_EXPORT_FOLDERS, RADIATION_PATTERN_FILES_DIR, adf_relative_path
@@ -264,57 +266,6 @@ def build_mainlobe_mask(power_lin: np.ndarray, thetas_deg: np.ndarray,
     return mask, bounds
 
 
-def frequency_mhz_value(frequency_hz: float) -> int | float:
-    """Convert Hz to MHz, preserving exact integer-MHz samples as integers."""
-    frequency_mhz = frequency_hz / 1e6
-    rounded = round(frequency_mhz)
-    if math.isclose(frequency_mhz, rounded, rel_tol=0.0, abs_tol=1e-9):
-        return int(rounded)
-    return float(frequency_mhz)
-
-
-def interpolate_netsim_gain_grid(
-    phis_deg: np.ndarray,
-    thetas_deg: np.ndarray,
-    gain_dbi: np.ndarray,
-) -> np.ndarray:
-    """Interpolate a gain grid to NetSim's phi 0..360 by theta 0..180 grid."""
-    phis = np.asarray(phis_deg, dtype=float)
-    thetas = np.asarray(thetas_deg, dtype=float)
-    gain = np.asarray(gain_dbi, dtype=float)
-    if gain.shape != (len(phis), len(thetas)):
-        raise ValueError("NetSim interpolation requires a phi-by-theta gain grid")
-
-    target_thetas = np.arange(181, dtype=float)
-    theta_interpolated = np.vstack(
-        [np.interp(target_thetas, thetas, gain_row) for gain_row in gain]
-    )
-
-    # Collapse the duplicate 360-degree source row onto 0 degrees and then
-    # extend both ends so interpolation across the phi seam stays periodic.
-    normalized_phis = np.mod(phis, 360.0)
-    order = np.argsort(normalized_phis, kind="stable")
-    sorted_phis = normalized_phis[order]
-    sorted_gain = theta_interpolated[order, :]
-    _rounded_unique, first_indices = np.unique(
-        np.round(sorted_phis, 9), return_index=True
-    )
-    base_phis = sorted_phis[first_indices]
-    base_gain = sorted_gain[first_indices, :]
-    extended_phis = np.concatenate(
-        ([base_phis[-1] - 360.0], base_phis, [base_phis[0] + 360.0])
-    )
-    extended_gain = np.vstack((base_gain[-1, :], base_gain, base_gain[0, :]))
-
-    target_phis = np.arange(361, dtype=float)
-    result = np.empty((361, 181), dtype=float)
-    for theta_index in range(181):
-        result[:, theta_index] = np.interp(
-            target_phis, extended_phis, extended_gain[:, theta_index]
-        )
-    return result
-
-
 # ---------------------------
 # Core computation for one file (returns table rows + patterns)
 # ---------------------------
@@ -357,31 +308,9 @@ def compute_for_file(
         if not len(rows):
             raise FFSParseError(f"{ffs_path.name}: frequency {freq_Hz:g} Hz has no usable samples")
 
-        phis, thetas, Etheta, Ephi = sample_columns(rows)
-
-        uphi = np.unique(phis)
-        utheta = np.unique(thetas)
-        nphi, ntheta = len(uphi), len(utheta)
-        if nphi * ntheta != len(rows):
-            uphi = np.unique(np.round(phis, 6))
-            utheta = np.unique(np.round(thetas, 6))
-            nphi, ntheta = len(uphi), len(utheta)
-            if nphi * ntheta != len(rows):
-                raise FFSParseError(f"{ffs_path.name}: frequency {freq_Hz:g} Hz has an incomplete grid")
-
-        order = np.lexsort((thetas, phis))
-        Etheta = Etheta[order]
-        Ephi = Ephi[order]
-
-        # Always interpret values as FIELD: power proportional to |Eθ|^2 + |Eφ|^2
-        P = (np.abs(Etheta) ** 2 + np.abs(Ephi) ** 2).reshape(nphi, ntheta)
-
-        phis_grid = uphi
-        thetas_grid = utheta
-
-        Pmax = float(np.nanmax(P))
-        if not np.isfinite(Pmax) or Pmax <= 0:
-            raise FFSParseError(f"{ffs_path.name}: frequency {freq_Hz:g} Hz has no positive field power")
+        columns = sample_columns(rows)
+        phis, thetas = columns[:2]
+        phis_grid, thetas_grid, P, Pmax, order = field_power_grid(ffs_path, freq_Hz, columns)
         Grel_dB = 10.0 * np.log10(np.maximum(P, 1e-300) / Pmax)
 
         phir = np.radians(phis_grid)
@@ -395,16 +324,7 @@ def compute_for_file(
         Gdir = (4.0 * math.pi) * (P / Prad)
         Gabs_dBi = 10.0 * np.log10(np.maximum(Gdir, 1e-300))
 
-        # Match NetSim's native converter: 10*log10((|Etheta|^2 + |Ephi|^2) / 30).
-        Gnetsim_dBi = 10.0 * np.log10(np.maximum(P / 30.0, 1e-300))
-        netsim_patterns.append(
-            {
-                "data": interpolate_netsim_gain_grid(
-                    phis_grid, thetas_grid, Gnetsim_dBi
-                ).tolist(),
-                "frequency": frequency_mhz_value(freq_Hz),
-            }
-        )
+        netsim_patterns.append(netsim_pattern(freq_Hz, phis_grid, thetas_grid, P))
 
         # Gabs_dBi follows the sorted grid. Restore the source row order for
         # LinkCalc so its phi/theta traversal matches the originating block.
@@ -652,40 +572,6 @@ def write_linkcalc_files(
                 handle.write(f"{phi:.12g} {theta:.12g} {gain_dbi:.4f}\n")
         outputs.append(out_path)
     return outputs
-
-
-def retained_netsim_id(existing_paths: list[Path]) -> str:
-    """Reuse a valid UUID from current or legacy NetSim files, or create one."""
-    for existing_path in existing_paths:
-        try:
-            payload = json.loads(existing_path.read_text(encoding="utf-8"))
-            candidate = str(payload.get("id", "")).strip()
-            uuid.UUID(candidate)
-            return candidate
-        except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
-            continue
-    return str(uuid.uuid4())
-
-
-def write_netsim_file(
-    netsim_dir: Path,
-    existing_netsim_dirs: list[Path],
-    name: str,
-    patterns: list[dict[str, object]],
-) -> Path:
-    """Write one extensionless NetSim antenna JSON while retaining its UUID."""
-    netsim_dir.mkdir(parents=True, exist_ok=True)
-    out_path = netsim_dir / name
-    payload = {
-        "id": retained_netsim_id([directory / name for directory in existing_netsim_dirs]),
-        "name": name,
-        "patterns": patterns,
-    }
-    out_path.write_text(
-        json.dumps(payload, indent="\t", ensure_ascii=False, allow_nan=False),
-        encoding="utf-8",
-    )
-    return out_path
 
 
 # ---------------------------

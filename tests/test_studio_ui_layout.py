@@ -169,14 +169,14 @@ class StudioUiLayoutTests(StudioDirtyStateBase):
             self.assertEqual([combo.itemData(i) for i in range(combo.count() - 1)], expected_colors)
             self.assertTrue(all(not combo.itemIcon(i).isNull() for i in range(combo.count())))
 
-    def test_generation_desk_navigation_opens_five_sidebar_pages(self) -> None:
+    def test_generation_desk_navigation_opens_six_sidebar_pages(self) -> None:
         self.window._compact_layout = False
         self.window._apply_layout_metrics()
 
         self.assertEqual(self.window.desk_rail.width(), 218)
         self.assertEqual(
             [button.text() for button in self.window.desk_nav.buttons()],
-            ["Project Sources", "Project Document", "Presets", "Generate", "Output files"],
+            ["Project Sources", "Project Document", "Presets", "Generate", "Output files", "NetSim Export"],
         )
         for page in DeskPage:
             button = self.window.desk_nav.button(page)

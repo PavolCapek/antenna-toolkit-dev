@@ -59,6 +59,7 @@ from studio_desk import (
     detail, heading, menu_button, set_row, table,
 )
 from studio_help import InfoButton
+from studio_netsim import NetSimPage
 from studio_run import StudioRunMixin
 from studio_runtime import (
     FULL_PIPELINE_STAGE_KEYS,
@@ -2085,6 +2086,10 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         document_lay.addWidget(document_card)
         document_lay.addWidget(radiation_card, 1)
 
+        self.netsim_page = NetSimPage(
+            self.store, self._ffs_cache_dir, self._input_picker_dir,
+            StepperField(TrimmedDoubleSpinBox()), StepperField(TrimmedDoubleSpinBox()),
+        )
         self.build_desk_shell(root_lay, inputs_scroll, document_scroll, run_scroll, output_scroll)
         self.setCentralWidget(root)
 
@@ -4691,6 +4696,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             e.ignore()
             return
         self._closing_app = True
+        self.netsim_page.shutdown()
         if self._preparing_desk_run:
             self._desk_cancel_preparation = True
         if self.proc.running_cmd or self.proc.queue:
