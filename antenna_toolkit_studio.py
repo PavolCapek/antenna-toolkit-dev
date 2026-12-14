@@ -2710,6 +2710,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
                 "pill_padding_h": metrics["pill_padding"][1],
             })
         self.refresh_desk_icons()
+        self.netsim_page.refresh_colors()
         self._desk_sources_signature = None
         self._desk_output_signature = None
 

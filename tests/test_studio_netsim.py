@@ -10,7 +10,7 @@ from studio_desk import DeskPage
 from studio_dirty_state_base import StudioDirtyStateBase
 from studio_netsim import NetSimPage
 from studio_support import Persist
-from test_netsim_export import write_source
+from test_netsim_export import write_beams, write_source
 
 
 pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
@@ -43,10 +43,14 @@ class NetSimTests(StudioDirtyStateBase):
         self.window._reset_to_default_state()
         self.window.desk_nav.button(DeskPage.NETSIM).click()
         assert self.window.statusBar().isHidden()
-        self.choose(write_source(self.root / "solo.ffs", {5: 0}))
+        self.choose(write_source(self.root / "solo.ffs", {5: 1}))
         self.page.export.click()
         self.wait_for_export()
         assert [p.name for p in self.out.iterdir()] == ["solo"]
+        assert self.page.grid.item(0, 6).text() == "Review"
+        assert "1 exported for review" in self.page.status.text()
+        self.page.grid.selectRow(0)
+        assert "Forward loss 1.000 dB" in self.page.details.toPlainText()
         assert not self.window.active_project_slug
         self.window.desk_nav.button(DeskPage.PROJECT_SOURCES).click()
         assert not self.window.statusBar().isHidden()
@@ -55,8 +59,8 @@ class NetSimTests(StudioDirtyStateBase):
         project_file = write_source(self.root / "project.ffs", {5: 0})
         self.window._add_ffs_files([str(project_file)])
         removed = write_source(self.root / "removed.ffs", {5: 0})
-        failed = write_source(self.root / "failed.ffs", {5: 1})
-        chosen = write_source(self.root / "chosen.ffs", {4: 1, 5: 0})
+        failed = write_beams(self.root / "failed.ffs", {5: 5})
+        chosen = write_beams(self.root / "chosen.ffs", {4: 5, 5: 0})
         page = self.page
         with (
             patch("netsim_export.read_ffs_blocks", wraps=netsim_export.read_ffs_blocks) as read,
@@ -88,6 +92,11 @@ class NetSimTests(StudioDirtyStateBase):
         assert page.grid.item(0, 5).text() == "Skipped"
         assert "5 GHz" in page.grid.item(0, 5).toolTip()
         assert page.grid.item(1, 5).text() == "Exported"
+        assert page.grid.item(0, 6).text() == "Misaligned"
+        assert page.grid.item(1, 6).text() == "Aligned"
+        page.grid.selectRow(0)
+        assert "−3 dB +5.00°" in page.details.toPlainText()
+        assert "−6 dB +5.00°" in page.details.toPlainText()
         assert page.grid.item(1, 2).text() == "1"
         assert self.window.selected_ffs() == [str(project_file)]
         reopened = NetSimPage(

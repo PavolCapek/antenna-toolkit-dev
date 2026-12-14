@@ -6,13 +6,14 @@ import math
 import tempfile
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 import numpy as np
 
 from far_field import FFSParseError, read_ffs_blocks, sample_columns
+from netsim_boresight import Alignment, Assessment, assess_boresight
 from workbook_metadata import stable_input_id
 
 
@@ -156,7 +157,6 @@ def write_netsim_file(
 
 # Columns are the calculator's x', y', z' axes (+Z, +Y, -X) in CST world coordinates.
 TARGET_FRAME = np.array([[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]])
-BORESIGHT_LIMIT_DB = 0.5
 
 
 def read_source_frame(path: Path) -> np.ndarray:
@@ -232,6 +232,15 @@ class ExportResult:
     axes: str = "—"
     frequencies_ghz: tuple[float, ...] = ()
     max_loss_db: float | None = None
+    assessments: dict[float, Assessment] = field(default_factory=dict)
+
+    @property
+    def alignment(self) -> Alignment | None:
+        return max((check.alignment for check in self.assessments.values()), default=None)
+
+    def assessment_details(self) -> str:
+        checks = sorted(self.assessments.items(), key=lambda item: -item[1].alignment)
+        return "\n".join(f"{ghz:.10g} GHz  {check.summary()}" for ghz, check in checks)
 
 
 def export_file(
@@ -273,14 +282,14 @@ def export_file(
                     or np.max(np.diff(phis)) > 180):
                 raise FFSParseError(f"Incomplete or invalid spherical grid at {hz / 1e9:g} GHz")
             pattern = netsim_pattern(hz, phis, thetas, power, angles)
-            # Compare to the native peak so resampling cannot hide a narrow off-axis lobe.
-            loss = max(0., 10 * math.log10(max(peak / 30., 1e-300)) - pattern["data"][0][90])
-            result.max_loss_db = max(result.max_loss_db or 0., loss)
-            if loss > BORESIGHT_LIMIT_DB + 1e-9:
-                failures.append(f"{hz / 1e9:.10g} GHz ({loss:.3f} dB)")
+            check = assess_boresight(np.asarray(pattern["data"]), 10 * math.log10(max(peak / 30., 1e-300)))
+            result.assessments[hz / 1e9] = check
+            result.max_loss_db = max(result.max_loss_db or 0., check.loss_db)
+            if check.alignment == Alignment.MISALIGNED:
+                failures.append(f"{hz / 1e9:.10g} GHz")
             patterns.append(pattern)
         if failures:
-            result.detail = f"Boresight loss exceeds {BORESIGHT_LIMIT_DB} dB at " + ", ".join(failures)
+            result.detail = "Misaligned beam at " + ", ".join(failures)
             return result
         if cancelled():
             return ExportResult("Cancelled")

@@ -4,13 +4,14 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from netsim_export import ExportResult, batch_names, export_file
+from netsim_boresight import Alignment
 from studio_desk import detail, heading, panel, set_row, table
 from studio_support import display_workspace_path, open_in_file_manager
 
@@ -59,8 +60,10 @@ class NetSimPage(QWidget):
             "Export settings", help_text=(
                 "Both frequency limits include their endpoints. Zero leaves a limit open. "
                 "Studio converts the CST axes to x′ = +Z, y′ = +Y, z′ = −X. "
-                "It skips the file if gain at φ = 0°, θ = 90° falls more than 0.5 dB "
-                "below the peak at any included frequency. Existing NetSim files retain their IDs."
+                "The −3 and −6 dB beam centers are checked in both planes about φ = 0°, θ = 90°. "
+                "Each plane allows 5% of its −3 dB width, limited to 1°–5°. Aligned and Review files "
+                "are exported. Loss over 0.5 dB or uncertain boundaries trigger review. "
+                "One clearly misaligned frequency skips the file. Select a row for measurements."
             ),
         )
         self.settings.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -104,7 +107,7 @@ class NetSimPage(QWidget):
         for button in (self.add, self.remove, self.clear):
             actions.addWidget(button)
         content.addLayout(actions)
-        self.grid = table(("File", "Range (GHz)", "Patterns", "Axes", "Max loss (dB)", "Result"), 0)
+        self.grid = table(("File", "Range (GHz)", "Patterns", "Axes", "Max loss (dB)", "Result", "Boresight"), 0)
         self.grid.setAccessibleName("Selected far-field files and NetSim results")
         self.grid.setMinimumHeight(165)
         self.grid.horizontalHeader().setMinimumSectionSize(88)
@@ -113,7 +116,7 @@ class NetSimPage(QWidget):
         content.addWidget(self.grid, 1)
         self.details = QPlainTextEdit(readOnly=True)
         self.details.setAccessibleName("Selected file details")
-        self.details.setFixedHeight(68)
+        self.details.setFixedHeight(116)
         self.details.hide()
         content.addWidget(self.details)
         layout.addWidget(files, 1)
@@ -190,7 +193,9 @@ class NetSimPage(QWidget):
         self.details.setVisible(len(rows) == 1)
         if len(rows) == 1:
             row = rows[0].row()
-            self.details.setPlainText(self.grid.item(row, 5).toolTip())
+            description = self.grid.item(row, 5).toolTip()
+            checks = self.grid.item(row, 6).data(Qt.UserRole)
+            self.details.setPlainText(f"{description}\n{checks}" if checks else description)
 
     def _show_result(self, row, result):
         frequencies = result.frequencies_ghz
@@ -203,8 +208,10 @@ class NetSimPage(QWidget):
         path = self.paths[row]
         set_row(self.grid, row, (
             path.name, frequency_range, str(len(frequencies)) if frequencies else "—",
-            result.axes, loss, result.status,
+            result.axes, loss, result.status, result.alignment.label if result.alignment else "—",
         ))
+        self.grid.item(row, 6).setData(Qt.UserRole, result.assessment_details())
+        self._color_assessment(row)
         self.grid.item(row, 0).setToolTip(display_workspace_path(path))
         message = result.detail
         if result.status == "Exported":
@@ -213,6 +220,16 @@ class NetSimPage(QWidget):
             message = f"{message}. No output changed."
         self.grid.item(row, 5).setToolTip(f"{display_workspace_path(path)}\n{result.status}  {message}")
         self._selection_changed()
+
+    def _color_assessment(self, row):
+        item = self.grid.item(row, 6)
+        tones = {"Aligned": "ready", "Review": "warning", "Misaligned": "error"}
+        if hasattr(self.window(), "desk_state_color"):
+            item.setForeground(self.window().desk_state_color(tones.get(item.text(), "")))
+
+    def refresh_colors(self):
+        for row in range(self.grid.rowCount()):
+            self._color_assessment(row)
 
     def _start(self):
         self.worker = BatchWorker(
@@ -251,8 +268,12 @@ class NetSimPage(QWidget):
             if self.grid.item(row, 5).text() == "Queued":
                 self._show_result(row, ExportResult("Cancelled"))
             counts[self.grid.item(row, 5).text()] += 1
-        self.status.setText(", ".join(f"{count} {key.lower()}" for key, count in counts.items())
-                            + ". Select a row for details.")
+        reviews = sum(self.grid.item(row, 6).text() == Alignment.REVIEW.label
+                      and self.grid.item(row, 5).text() == "Exported" for row in range(len(self.paths)))
+        summary = ", ".join(f"{count} {key.lower()}" for key, count in counts.items())
+        if reviews:
+            summary += f". {reviews} exported for review"
+        self.status.setText(summary + ". Select a row for details.")
         for control in (self.settings, self.add, self.clear, self.export, self.open_folder):
             control.setEnabled(True)
         self.cancel.setEnabled(False)
