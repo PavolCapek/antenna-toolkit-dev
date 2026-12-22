@@ -62,7 +62,8 @@ class NetSimPage(QWidget):
                 "Studio converts the CST axes to x′ = +Z, y′ = +Y, z′ = −X. "
                 "The −3 and −6 dB beam centers are checked in both planes about φ = 0°, θ = 90°. "
                 "Each plane allows 5% of its −3 dB width, limited to 1°–5°. Aligned and Review files "
-                "are exported. Loss over 0.5 dB or uncertain boundaries trigger review. "
+                "are exported. A centered dip stays Aligned if boresight is within the −3 dB beam "
+                "and opposite points in that beam match within 0.5 dB. Uncertain boundaries trigger Review. "
                 "One clearly misaligned frequency skips the file. Select a row for measurements."
             ),
         )

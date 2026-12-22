@@ -110,7 +110,8 @@ def assess_boresight(grid: np.ndarray, native_peak_db: float) -> Assessment:
 
     # A centered sidelobe can appear in both cuts while the main beam misses both.
     # Check the whole half-power region, excluding the duplicate 360° meridian.
-    phi, theta = np.nonzero(grid[:360] >= np.max(grid[:360]) - 3)
+    grid_peak = np.max(grid[:360])
+    phi, theta = np.nonzero(grid[:360] >= grid_peak - 3)
     az = (phi + 180) % 360 - 180
     el = 90 - theta
     forward = (np.abs(az) <= 90) & (np.abs(el) < 90)
@@ -131,8 +132,20 @@ def assess_boresight(grid: np.ndarray, native_peak_db: float) -> Assessment:
     elif alignment == Alignment.REVIEW:
         reason = "The two beam centers disagree on pointing"
     elif loss > REVIEW_LOSS_DB + 1e-9:
-        alignment = Alignment.REVIEW
-        reason = "The beam is centered with reduced forward gain"
+        # Compare (az, el) with (-az, -el) across the entire half-power region.
+        opposite = grid[(-phi) % 360, 180 - theta]
+        imbalance = np.max(np.abs(grid[phi, theta] - opposite))
+        if grid[0, 90] < grid_peak - 3:
+            alignment = Alignment.REVIEW
+            reason = "Boresight is outside the half-power region"
+        elif native_peak_db - grid_peak > REVIEW_LOSS_DB + 1e-9:
+            alignment = Alignment.REVIEW
+            reason = f"The converted peak is {native_peak_db - grid_peak:.3f} dB below the source peak"
+        elif imbalance > REVIEW_LOSS_DB + 1e-9:
+            alignment = Alignment.REVIEW
+            reason = f"Opposite points in the main beam differ by up to {imbalance:.3f} dB"
+        else:
+            reason = "The beam is centered with a symmetric dip at boresight"
     else:
         reason = "Both planes are centered"
     return Assessment(alignment, azimuth, elevation, loss, reason)

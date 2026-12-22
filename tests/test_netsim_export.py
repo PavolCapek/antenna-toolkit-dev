@@ -159,23 +159,42 @@ def test_adaptive_limits_and_interpolated_crossings(width, limit):
     assert plane.alignment == Alignment.ALIGNED
 
 
-def test_centered_horn_with_local_minimum_and_split_half_power_contour():
-    for dip in (1.5, 4.5):
-        grid = beam_grid(width=90, height=70, dip=dip)
-        check = assess_boresight(grid, grid.max())
-        assert check.loss_db > 0.5
-        assert check.alignment == Alignment.REVIEW
-        for plane in (check.azimuth, check.elevation):
-            assert plane.center3 == pytest.approx(0)
-            assert plane.center6 == pytest.approx(0)
-        assert check.azimuth.ambiguous == (dip > 3)
+@pytest.mark.parametrize("dip,expected", [(1.5, Alignment.ALIGNED), (4.5, Alignment.REVIEW)])
+def test_centered_horn_with_local_minimum_and_split_half_power_contour(dip, expected):
+    grid = beam_grid(width=90, height=70, dip=dip)
+    check = assess_boresight(grid, grid.max())
+    assert check.loss_db > 0.5
+    assert check.alignment == expected
+    for plane in (check.azimuth, check.elevation):
+        assert plane.center3 == pytest.approx(0)
+        assert plane.center6 == pytest.approx(0)
+        assert plane.ambiguous == (dip > 3)
 
 
-def test_centered_dip_exports_unchanged_with_review(tmp_path):
+@pytest.mark.parametrize("difference,expected", [(0.1, Alignment.ALIGNED), (0.6, Alignment.REVIEW)])
+def test_centered_dip_checks_opposite_gains_even_off_the_principal_cuts(difference, expected):
+    grid = beam_grid(dip=1.5)
+    grid[3, 86] -= difference
+    check = assess_boresight(grid, grid.max())
+    assert check.azimuth.alignment == check.elevation.alignment == Alignment.ALIGNED
+    assert check.alignment == expected
+
+
+def test_symmetric_cuts_do_not_hide_a_missing_peak_or_separate_diagonal_lobes():
+    grid = beam_grid()
+    assert assess_boresight(grid, grid.max() + 1).alignment == Alignment.REVIEW
+    grid[20, 70] = grid[340, 110] = 4
+    check = assess_boresight(grid, grid.max())
+    assert check.azimuth.alignment == check.elevation.alignment == Alignment.ALIGNED
+    assert check.alignment == Alignment.REVIEW
+
+
+def test_centered_dip_exports_unchanged_as_aligned(tmp_path):
     path = write_beams(tmp_path / "horn.ffs", {5: 0}, dip=2)
     result = export(path)
-    assert result.status == "Exported" and result.alignment == Alignment.REVIEW
+    assert result.status == "Exported" and result.alignment == Alignment.ALIGNED
     check = result.assessments[5]
+    assert result.max_loss_db == check.loss_db > 0.5
     assert check.azimuth.alignment == check.elevation.alignment == Alignment.ALIGNED
     grid = np.array(json.loads((tmp_path / "out" / "horn").read_text())["patterns"][0]["data"])
     assert grid[0, 90] == pytest.approx(-2)
