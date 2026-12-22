@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from xml.etree import ElementTree
 
 import fitz
 import matplotlib
@@ -17,6 +18,28 @@ from plot_vswr import plot_xy as plot_vswr_xy
 
 @pytest.mark.export_acceptance
 class CartesianPlotDimensionTests(unittest.TestCase):
+    def test_default_exports_preserve_dense_samples_and_peak(self) -> None:
+        x = np.arange(361)
+        y = np.ones(361)
+        y[180] = 2
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, plot in (("gain", plot_workbook_xy), ("vswr", plot_vswr_xy), ("polar", save_polar)):
+                with self.subTest(name=name):
+                    path = Path(tmp) / f"{name}.svg"
+                    if name == "polar":
+                        plot(path, [{"angles": x, "series": y, "label": "H", "color": "#123456"}],
+                             "Polar", export_legend=False)
+                    else:
+                        plot(x, [y], ["H"], str(path), y_label=name, colors=["#123456"])
+                    trace, = [el for el in ElementTree.parse(path).findall(".//{*}path")
+                              if "stroke: #123456" in el.get("style", "")]
+                    coords = trace.attrib["d"].replace("M", " ").replace("L", " ")
+                    points = np.array(coords.split(), dtype=float).reshape(-1, 2)
+                    self.assertEqual(len(points), len(x))
+                    if name != "polar":
+                        self.assertEqual(np.count_nonzero(points[:, 1] < points[0, 1]), 1)
+                        self.assertEqual(np.argmin(points[:, 1]), 180)
+
     def _export_ratio(self, svg_path: Path) -> float:
         with fitz.open(svg_path) as doc:
             page = doc[0]

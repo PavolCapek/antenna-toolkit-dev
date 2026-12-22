@@ -6,7 +6,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plotting.common import apply_frequency_ticks, build_step_ticks, smooth_series
+from plotting.common import apply_frequency_ticks, build_step_ticks, smooth_series, svg_path_context
+from plotting.config import DEFAULT_SMOOTH_WINDOW
 
 
 def render_cartesian_plot(
@@ -23,7 +24,7 @@ def render_cartesian_plot(
     y_min=None,
     y_max=None,
     y_step=None,
-    smooth_window: int = 5,
+    smooth_window: int = DEFAULT_SMOOTH_WINDOW,
     x_step: float = None,
     x_ticks=None,
     x_log: bool = False,
@@ -70,18 +71,19 @@ def render_cartesian_plot(
     ax.tick_params(colors=grid_color, labelsize=font_size, width=grid_line_width)
 
     lines = []
-    for i, y in enumerate(series_list):
-        ysm = smooth_series(np.asarray(y, dtype=float), window=smooth_window)
-        st_in = styles[i] if styles and i < len(styles) else "-"
-        color_in = colors[i] if colors and i < len(colors) else None
-        ln, = ax.plot(x, ysm, linewidth=line_width, linestyle=st_in, solid_capstyle="round", color=color_in)
-        lines.append(ln)
+    with svg_path_context(smooth_window):
+        for i, y in enumerate(series_list):
+            ysm = smooth_series(np.asarray(y, dtype=float), window=smooth_window)
+            st_in = styles[i] if styles and i < len(styles) else "-"
+            color_in = colors[i] if colors and i < len(colors) else None
+            ln, = ax.plot(x, ysm, linewidth=line_width, linestyle=st_in, solid_capstyle="round", color=color_in)
+            lines.append(ln)
 
-    legend_items = [(name, ln.get_color(), ln.get_linestyle()) for name, ln in zip(names, lines)]
+        legend_items = [(name, ln.get_color(), ln.get_linestyle()) for name, ln in zip(names, lines)]
 
-    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-    plt.tight_layout()
-    fig.savefig(out_path, format="svg", bbox_inches="tight")
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        plt.tight_layout()
+        fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
     legend_path = export_legend(
         legend_items,

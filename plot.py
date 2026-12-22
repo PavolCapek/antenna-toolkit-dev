@@ -13,9 +13,8 @@ Features:
   * single-phi overlays (up to 2 curves) →
       <out-dir>/polar_single/azimuth/   (solid lines)
       <out-dir>/polar_single/elevation/ (dashed lines)
-- Smoothing:
-  * Cartesian plots use centered moving-average (--smooth-window, default 5).
-  * Polar plots use a circular moving-average with the same window.
+- Smoothing is off by default. Set --smooth-window above 1 for a centered
+  moving average on Cartesian plots and a circular moving average on polar plots.
 - Axis styling per earlier requests:
   * Gain y-ticks every 2 dB; x-ticks every 0.2 GHz on cartesian plots.
   * Beamwidth/efficiency axes 0–100 with 10-unit ticks.
@@ -77,6 +76,7 @@ from plotting.common import (
     parse_color_list as _parse_color_list,
     set_line_colors as _set_line_colors,
     smooth_series,
+    svg_path_context,
 )
 from plotting.config import (
     CARTESIAN_FIGURE_HEIGHT_IN,
@@ -86,6 +86,7 @@ from plotting.config import (
     DEFAULT_LEGEND_LINE_WIDTH,
     DEFAULT_PLOT_FONT_SIZE,
     DEFAULT_PLOT_LINE_WIDTH,
+    DEFAULT_SMOOTH_WINDOW,
     LEGEND_EXPORT_PAD_BOTTOM_PX,
     LEGEND_EXPORT_PAD_TOP_PX,
     LEGEND_EXPORT_PAD_X_PX,
@@ -463,7 +464,7 @@ def export_stacked_line_legend(
 def plot_xy(x, series_list, names, out_path, y_label,
             grid_color="#6f7a81", styles=None, colors=None,
             y_min=None, y_max=None, y_step=None,
-            smooth_window: int = 5, x_step: float = None, x_ticks=None, x_log: bool = False,
+            smooth_window: int = DEFAULT_SMOOTH_WINDOW, x_step: float = None, x_ticks=None, x_log: bool = False,
             font_size: float = DEFAULT_PLOT_FONT_SIZE, legend_font_size: float = DEFAULT_LEGEND_FONT_SIZE,
             grid_line_width: float = DEFAULT_GRID_LINE_WIDTH,
             line_width: float = DEFAULT_PLOT_LINE_WIDTH,
@@ -517,7 +518,7 @@ def polar_legend_items(datasets) -> list[tuple[str, str, str]]:
 
 def save_polar(out_path, datasets, title,
                grid_color="#6f7a81", rings=(0,-7.5,-15,-22.5,-30),
-               angle_tick_step=30, clip_db=-30.0, smooth_window: int = 5,
+               angle_tick_step=30, clip_db=-30.0, smooth_window: int = DEFAULT_SMOOTH_WINDOW,
                legend_ncol: int = 2, font_size: float = DEFAULT_PLOT_FONT_SIZE,
                legend_font_size: float = DEFAULT_LEGEND_FONT_SIZE,
                grid_line_width: float = DEFAULT_GRID_LINE_WIDTH,
@@ -568,23 +569,24 @@ def save_polar(out_path, datasets, title,
     legend_items = polar_legend_items(datasets)
     solid_count, dashed_count = 0, 0
 
-    for d in datasets:
-        angles = np.asarray(d["angles"], dtype=float)
-        s = np.asarray(d["series"], dtype=float)
-        s = smooth_circular(s, smooth_window)
-        s = np.maximum(s - np.nanmax(s), clip_db)
-        ls = d.get("linestyle", "-")
-        if ls == "-":
-            idx = solid_count; solid_count += 1
-        else:
-            idx = dashed_count; dashed_count += 1
-        color = d.get("color") or color_for_index(ls, idx) or "black"
-        ax.plot(np.deg2rad(angles), s, linewidth=line_width + 0.3, solid_capstyle="round",
-                linestyle=ls, color=color)
+    with svg_path_context(smooth_window):
+        for d in datasets:
+            angles = np.asarray(d["angles"], dtype=float)
+            s = np.asarray(d["series"], dtype=float)
+            s = smooth_circular(s, smooth_window)
+            s = np.maximum(s - np.nanmax(s), clip_db)
+            ls = d.get("linestyle", "-")
+            if ls == "-":
+                idx = solid_count; solid_count += 1
+            else:
+                idx = dashed_count; dashed_count += 1
+            color = d.get("color") or color_for_index(ls, idx) or "black"
+            ax.plot(np.deg2rad(angles), s, linewidth=line_width + 0.3, solid_capstyle="round",
+                    linestyle=ls, color=color)
 
-    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-    plt.tight_layout(rect=[0, 0, 1, 0.97])
-    fig.savefig(out_path, format="svg", bbox_inches="tight")
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        plt.tight_layout(rect=[0, 0, 1, 0.97])
+        fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
     if export_legend:
         legend_path = export_stacked_line_legend(
@@ -633,7 +635,7 @@ def main():
     parser.add_argument("--rings", default="0,-7.5,-15,-22.5,-30", help="Comma-separated ring values (dB) for polar.")
     parser.add_argument("--angle-step", type=int, default=30, help="Angular tick step for polar (deg).")
     parser.add_argument("--clip-db", type=float, default=-30.0, help="Lower dB limit for polar (clip).")
-    parser.add_argument("--smooth-window", type=int, default=5, help="Moving-average window (points). Use 1 to disable.")
+    parser.add_argument("--smooth-window", type=int, default=DEFAULT_SMOOTH_WINDOW, help="Moving-average window in points (default 1, off).")
     parser.add_argument("--x-step", type=float, default=None, help="Optional x tick step for cartesian plots (GHz).")
     parser.add_argument("--x-log", action="store_true", help="Use logarithmic scaling on the x-axis for cartesian plots.")
     parser.add_argument("--line-colors", default=None, help="Comma-separated line colors applied across the plots.")

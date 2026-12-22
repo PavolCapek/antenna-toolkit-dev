@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
 
 import numpy as np
 import pandas as pd
+from matplotlib import rc_context
 from matplotlib.ticker import FixedFormatter, FixedLocator, FuncFormatter, NullFormatter, NullLocator
 
 
@@ -40,6 +42,14 @@ def apply_frequency_ticks(ax, ticks: np.ndarray | None, x_log: bool) -> None:
         if ticks is not None:
             ax.xaxis.set_minor_locator(NullLocator())
         ax.get_xaxis().get_offset_text().set_visible(False)
+
+
+def svg_path_context(window: int | None):
+    # Matplotlib can discard nearly collinear samples even without averaging.
+    # Keep simplification off through savefig, when polar paths are transformed.
+    if window is None or window <= 1:
+        return rc_context({"path.simplify": False})
+    return nullcontext()
 
 
 def smooth_series(y: np.ndarray, window: int) -> np.ndarray:

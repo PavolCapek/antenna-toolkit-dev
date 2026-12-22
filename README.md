@@ -118,6 +118,7 @@ python antenna_toolkit_studio.py
 - Open **Project Document** to enter the ADF model. Click frequencies to move them between **Unselected** and **Selected**. An empty selection omits radiation patterns from the PDF. **Project defaults** restores the template's automatic selection.
 - **Use preset** previews a preset and links it to the active project. **Save project** stores the link and project-specific settings in `Projects\<project>\project.json`.
 - Edit processing, Y-axis ranges, plot style, and PDF settings in **Presets**. Plot styles are on the **Cartesian plots** and **Polar plots** tabs. Set the shared grid color under **Cartesian plots**.
+- Plot smoothing defaults to off. Existing presets keep their saved values. For unsmoothed curves, set **Workbook plots** and **VSWR trace** to **1** under **Presets → Processing → Smoothing**. The separate **Beam workbook** setting controls beam efficiency calculations.
 - **Save preset** updates every project linked to that preset. For a variation, use **Preset actions → Duplicate preset**, edit and save the copy, then link it to the project.
 
 ### 2. Generate the PDF

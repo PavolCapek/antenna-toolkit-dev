@@ -4,6 +4,7 @@ import math
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from plotting.config import DEFAULT_SMOOTH_WINDOW
 from studio_support import DEFAULT_BEAMWIDTH_DB_COLORS, DEFAULT_GRID_COLOR, DEFAULT_LINE_COLORS
 
 DEFAULT_DATASHEET_TEMPLATE_NAME = "Datasheet - RFE.pdf"
@@ -56,7 +57,7 @@ class PresetSettings:
     theta: float = 8.0
     adf_manufacturer: str = ""
     adf_model: str = ""
-    smooth2: int = 5
+    smooth2: int = DEFAULT_SMOOTH_WINDOW
     shared_xstep: float = 0.2
     shared_fmin: float = 0.0
     shared_fmax: float = 0.0
@@ -73,7 +74,7 @@ class PresetSettings:
     vswr_ymin: float = 1.0
     vswr_ymax: float = 10.0
     vswr_ystep: float = 1.0
-    vswr_smooth: int = 5
+    vswr_smooth: int = DEFAULT_SMOOTH_WINDOW
     compliance_fmin: float = 0.0
     compliance_fmax: float = 0.0
     compliance_omit_angle_range: str = "180-180"

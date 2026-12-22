@@ -53,6 +53,8 @@ def file_digest(path: Path) -> str:
 
 def plot_signatures(args: Namespace, workbook_digest: str, renderer_versions: tuple[str, ...]) -> dict[str, str]:
     options = vars(args)
+    if options.get("smooth_window") == 1:
+        options = {**options, "preserve_svg_samples": True}
     specific = set().union(*_FAMILY_OPTIONS.values())
     # Treat new options as shared until their effect on the chart families is known.
     shared = options.keys() - specific - {"input_xlsx", "out_dir", "reuse_unchanged"}

@@ -128,6 +128,7 @@ class BeamwidthPlanePlotTests(unittest.TestCase):
             "input-beamwidth-h-plane-v.svg",
         ]:
             self.assertIn(expected, by_name)
+            self.assertEqual(by_name[expected][1]["smooth_window"], 1)
 
         h_e_series = by_name["input-beamwidth-e-plane-h.svg"][0][1]
         h_h_series = by_name["input-beamwidth-h-plane-h.svg"][0][1]

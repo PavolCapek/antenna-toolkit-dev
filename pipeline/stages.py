@@ -103,6 +103,9 @@ STAGE_SETTING_KEYS: dict[str, tuple[str, ...]] = {
 
 def stage_settings_snapshot(stage_key: str, values: dict[str, Any]) -> dict[str, Any]:
     snapshot = {key: values[key] for key in STAGE_SETTING_KEYS.get(stage_key, ()) if key in values}
+    if snapshot.get("smooth2") == 1 or snapshot.get("vswr_smooth") == 1:
+        # Older unsmoothed exports still simplified dense SVG paths.
+        snapshot["preserve_svg_samples"] = True
     lower, upper = snapshot.get("shared_fmin", 0), snapshot.get("shared_fmax", 0)
     if isinstance(lower, (int, float)) and isinstance(upper, (int, float)) and (
         (lower > 0 and upper == 0) or (upper > 0 and lower == 0)

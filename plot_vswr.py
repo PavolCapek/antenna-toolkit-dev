@@ -45,6 +45,7 @@ from legend_utils import apply_legend_labels, parse_legend_labels
 from pipeline.atomic import StageWorkspace
 from pipeline.progress import emit_progress
 from plotting.cartesian import render_cartesian_plot
+from plotting.config import DEFAULT_SMOOTH_WINDOW
 from plotting.common import (
     color_for_index as _color_for_index,
     parse_color_list as _parse_color_list,
@@ -202,7 +203,7 @@ def parse_color_list(raw: str | None) -> list[str]:
 def plot_xy(x, series_list, names, out_path, y_label,
             grid_color="#6f7a81", styles=None, colors=None,
             y_min=None, y_max=None, y_step=None,
-            smooth_window: int = 5, x_step: float = None, x_ticks=None,
+            smooth_window: int = DEFAULT_SMOOTH_WINDOW, x_step: float = None, x_ticks=None,
             x_log: bool = False, x_min: float | None = None, x_max: float | None = None,
             font_size: float = DEFAULT_PLOT_FONT_SIZE, legend_font_size: float = DEFAULT_LEGEND_FONT_SIZE,
             grid_line_width: float = DEFAULT_GRID_LINE_WIDTH,
@@ -302,7 +303,7 @@ def main():
     p.add_argument("--y-step", type=float, default=None, help="Y tick step")
     p.add_argument("--x-step", type=float, default=None, help="X tick step in GHz")
     p.add_argument("--x-log", action="store_true", help="Use logarithmic scaling on the x-axis.")
-    p.add_argument("--smooth-window", type=int, default=5, help="Centered moving-average window (points). Use 1 to disable.")
+    p.add_argument("--smooth-window", type=int, default=DEFAULT_SMOOTH_WINDOW, help="Centered moving-average window in points (default 1, off).")
     p.add_argument("--grid-color", default="#6f7a81", help="Grid/axis color (hex).")
     p.add_argument("--grid-line-width", type=float, default=None, help=argparse.SUPPRESS)
     p.add_argument("--cartesian-grid-line-width", type=float, default=None, help="Line width used for VSWR grid lines, axes, and tick marks.")
