@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import QTimer
 
 from datasheet.artifacts import build_asset_record, update_artifact_manifest
 from studio_dirty_state_base import *
@@ -11,6 +12,89 @@ pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
 
 
 class StudioRunWorkflowTests(StudioDirtyStateBase):
+    def _choose_preset_action(self, label):
+        messages = []
+
+        def choose():
+            dialog = self.app.activeModalWidget()
+            messages.append((dialog.text(), dialog.informativeText()))
+            for button in dialog.buttons():
+                if button.text().replace("&", "") == label:
+                    button.click()
+                    return
+            dialog.reject()
+
+        QTimer.singleShot(0, choose)
+        return messages
+
+    def test_preset_warning_before_plot_keeps_draft_or_saves_window(self) -> None:
+        self.assign_preset("Assigned", smooth2=5)
+        self.window.preset_editor.plot_smooth.setValue(1)
+        with (
+            mock.patch.object(self.window, "_run_preflight_messages", return_value=[]),
+            mock.patch.object(self.window, "_enqueue_stage") as enqueue,
+        ):
+            for choice, window in (("Cancel", None), ("Use saved settings", "5"), ("Save preset and continue", "1")):
+                enqueue.reset_mock()
+                messages = self._choose_preset_action(choice)
+                self.window.run_plot()
+                self.assertIn("Assigned", messages[0][0])
+                if window is None:
+                    enqueue.assert_not_called()
+                else:
+                    args = enqueue.call_args.args[1]
+                    self.assertEqual(args[args.index("--smooth-window") + 1], window)
+                self.assertEqual(self.window._preset_editor_is_dirty(), window != "1")
+        self.assertEqual(self.window.preset_store.load_presets()["Assigned"]["smooth2"], 1)
+
+    def test_save_preset_before_pdf_and_needed_runs_recomputes_plan(self) -> None:
+        self.assign_preset("Assigned", smooth2=5)
+        for action, planner, value in (
+            (self.window.run_desk_datasheet, "datasheet_build_plan", 1),
+            (self.window.run_needed_outputs, "_needed_rerun_stage_keys", 3),
+        ):
+            self.window.preset_editor.plot_smooth.setValue(value)
+            seen = []
+
+            def plan(*args, **kwargs):
+                seen.append(self.window.current_preset_settings().smooth2)
+                return {} if planner == "datasheet_build_plan" else []
+
+            with mock.patch.object(self.window, planner, side_effect=plan):
+                self._choose_preset_action("Save preset and continue")
+                action()
+            self.assertTrue(seen)
+            self.assertEqual(set(seen), {value})
+
+    def test_preset_save_failure_stops_generation(self) -> None:
+        self.assign_preset("Assigned", smooth2=5)
+        self.window.preset_editor.plot_smooth.setValue(1)
+        with (
+            mock.patch.object(self.window.preset_store, "save_preset", side_effect=OSError("Write failed")),
+            mock.patch.object(QMessageBox, "warning") as warning,
+            mock.patch.object(self.window, "_start_desk_batch") as start,
+        ):
+            self._choose_preset_action("Save preset and continue")
+            self.window.run_desk_datasheet(force_pdf=True)
+            warning.assert_called_once()
+            start.assert_not_called()
+        self.assertTrue(self.window._preset_editor_is_dirty())
+        self.assertEqual(self.window.current_preset_settings().smooth2, 5)
+
+    def test_run_with_other_preset_draft_names_both_and_cancels(self) -> None:
+        self.assign_preset("Assigned", smooth2=5)
+        self.window.global_presets["Other"] = {"smooth2": 7}
+        self.window.refresh_preset_list(select_name="Other")
+        self.window.preset_editor.plot_smooth.setValue(1)
+        with mock.patch.object(self.window, "_enqueue_stage_batch") as enqueue:
+            messages = self._choose_preset_action("Cancel")
+            self.window.run_full()
+            enqueue.assert_not_called()
+        self.assertIn("Other", messages[0][0])
+        self.assertIn("Assigned", messages[0][1])
+        self.assertTrue(self.window._preset_editor_is_dirty())
+        self.assertEqual(self.window.current_preset_settings().smooth2, 5)
+
     def build_step(self, label: str) -> tuple[str, str]:
         grid = self.window.desk_build_grid
         for row in range(grid.rowCount()):

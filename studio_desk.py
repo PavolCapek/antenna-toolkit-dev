@@ -376,6 +376,8 @@ class GenerationDeskMixin:
     def _show_desk_page(self, index: int) -> None:
         if index == DeskPage.OUTPUTS:
             self._show_desk_outputs()
+        elif index == DeskPage.PRESETS:
+            self._select_assigned_preset()
         self.desk_pages.setCurrentIndex(index)
         if index != DeskPage.NETSIM:
             self.refresh_derived_paths()

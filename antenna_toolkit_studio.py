@@ -2139,13 +2139,21 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
     def _show_document_tab(self) -> None:
         self._show_desk_page(DeskPage.PROJECT_DOCUMENT)
 
+    def _select_assigned_preset(self) -> None:
+        name = self.project_active_preset
+        if not name or name not in self.global_presets or name == self._preset_editor_name:
+            return
+        if self.studio_run_active() and self._preset_editor_is_dirty():
+            return
+        # Use the normal switch handler so an existing draft is protected.
+        self.preset_combo.setCurrentIndex(self.preset_combo.findData(name))
+
     def _show_project_preset(self, tab: str) -> bool:
         self._show_desk_page(DeskPage.PRESETS)
         name = self.project_active_preset
         if not name or name not in self.global_presets:
             self.preset_more_button.setFocus()
             return False
-        self.preset_combo.setCurrentIndex(self.preset_combo.findData(name))
         if self._preset_editor_name != name:
             return False
         return self._select_tab(self.preset_editor, tab)
@@ -3845,6 +3853,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.project_active_preset = project.active_preset
         self.adf_model.setText(str(project.settings.get("adf_model") or ""))
         self.refresh_preset_list()
+        if self.desk_pages.currentIndex() == DeskPage.PRESETS:
+            self._select_assigned_preset()
         self.store.set("beam_ffs", self.selected_ffs())
         self.store.set("vswr_s2p", touchstone)
         self.store.set("technical_data_xlsx", technical_data)
@@ -4075,6 +4085,8 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             text = "Unsaved preset changes. Linked projects use the last saved version."
         else:
             text = "Preset saved."
+        if selected and self.active_project_slug and self._preset_editor_name != self.project_active_preset:
+            text += f" This project uses {self.project_active_preset or 'built-in defaults'}."
         self.preset_state_label.setText(text)
 
     def _confirm_pending_preset_changes(self, action: str) -> bool:

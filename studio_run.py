@@ -120,8 +120,40 @@ class StudioRunMixin:
             plan[key] = reason
         return plan
 
+    def _confirm_generation_preset(self) -> bool:
+        if not self._preset_editor_is_dirty():
+            return True
+        name = self._preset_editor_name
+        assigned = self.project_active_preset
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Unsaved preset changes")
+        dialog.setIcon(QMessageBox.Warning)
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(f"Preset '{name}' has unsaved changes.")
+        save = None
+        if name == assigned:
+            dialog.setInformativeText(
+                "Saving updates every project linked to this preset. "
+                "Using saved settings keeps your edits as a draft."
+            )
+            save = dialog.addButton("Save preset and continue", QMessageBox.AcceptRole)
+        else:
+            dialog.setInformativeText(
+                f"This project uses {assigned or 'built-in defaults'}. "
+                f"Your edits to '{name}' will remain a draft."
+            )
+        use_saved = dialog.addButton("Use saved settings", QMessageBox.ActionRole)
+        cancel = dialog.addButton(QMessageBox.Cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.exec()
+        choice = dialog.clickedButton()
+        dialog.deleteLater()
+        if save is not None and choice is save:
+            return self.save_preset()
+        return choice is use_saved
+
     def run_desk_datasheet(self, *, force_pdf: bool = False) -> None:
-        if self.studio_run_active():
+        if self.studio_run_active() or not self._confirm_generation_preset():
             return
         self.clear_derived_path_cache()
         plan = self.datasheet_build_plan(force_pdf=force_pdf)
@@ -391,9 +423,11 @@ class StudioRunMixin:
     def _run_preflight_messages(self, stage_keys: list[str]) -> list[str]:
         return [issue.message for issue in self._run_preflight_issues(stage_keys)]
 
-    def _run_preflight_passes(self, stage_keys: list[str], title: str) -> bool:
+    def _run_preflight_passes(self, stage_keys: list[str], title: str, *, preset_checked: bool = False) -> bool:
         if self.studio_run_active():
             self.status("Wait for the current run to finish")
+            return False
+        if not preset_checked and not self._confirm_generation_preset():
             return False
         messages = self._run_preflight_messages(stage_keys)
         if not messages:
@@ -566,11 +600,13 @@ class StudioRunMixin:
         if self.studio_run_active():
             self.status("Wait for the current run to finish")
             return
+        if not self._confirm_generation_preset():
+            return
         stage_keys = self._needed_rerun_stage_keys()
         if not stage_keys:
             self.status("No failed or stale outputs need rerun")
             return
-        if not self._run_preflight_passes(stage_keys, "Run Needed Preflight"):
+        if not self._run_preflight_passes(stage_keys, "Run Needed Preflight", preset_checked=True):
             return
         if self._enqueue_stage_run_sequence(stage_keys):
             labels = ", ".join(STAGE_LABELS.get(key, key.title()) for key in stage_keys)

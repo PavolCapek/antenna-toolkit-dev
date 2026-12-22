@@ -120,6 +120,7 @@ python antenna_toolkit_studio.py
 - Edit processing, Y-axis ranges, plot style, and PDF settings in **Presets**. Plot styles are on the **Cartesian plots** and **Polar plots** tabs. Set the shared grid color under **Cartesian plots**.
 - Plot smoothing defaults to off. Existing presets keep their saved values. For unsmoothed curves, set **Workbook plots** and **VSWR trace** to **1** under **Presets → Processing → Smoothing**. The separate **Beam workbook** setting controls beam efficiency calculations.
 - **Save preset** updates every project linked to that preset. For a variation, use **Preset actions → Duplicate preset**, edit and save the copy, then link it to the project.
+- Opening **Presets** selects the active project's assigned preset. If edits are pending when you start generation, choose **Save preset and continue**, **Use saved settings** to keep the draft, or **Cancel**. A draft for a different preset stays separate from the run.
 
 ### 2. Generate the PDF
 

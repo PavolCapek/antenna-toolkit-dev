@@ -16,6 +16,35 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         self.window.preset_store.save_preset(name, values)
         self.window.refresh_preset_list(select_name=name)
 
+    def test_opening_presets_follows_project_and_protects_other_drafts(self) -> None:
+        self.assign_preset("Assigned", smooth2=5)
+        self.window.save_project_changes()
+        self._select_preset("Other", {"smooth2": 1})
+        self.window.desk_nav.button(DeskPage.PRESETS).click()
+        self.assertEqual(self.window.current_preset_name(), "Assigned")
+        self.assertEqual(self.window.preset_editor.plot_smooth.value(), 5)
+
+        self._select_preset("Other", {"smooth2": 1})
+        self.window.preset_editor.plot_smooth.setValue(3)
+        self.window._show_document_tab()
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Cancel) as prompt:
+            self.window.desk_nav.button(DeskPage.PRESETS).click()
+        prompt.assert_called_once()
+        self.assertEqual(self.window.current_preset_name(), "Other")
+        self.assertEqual(self.window.preset_editor.plot_smooth.value(), 3)
+        self.assertIn("Assigned", self.window.preset_state_label.text())
+        self.assertEqual(self.window.current_preset_settings().smooth2, 5)
+
+    def test_project_change_on_presets_page_selects_assigned_preset(self) -> None:
+        self.assign_preset("First", smooth2=5)
+        self.window.save_project_changes()
+        self._select_preset("Second", {"smooth2": 1})
+        self.window.desk_nav.button(DeskPage.PRESETS).click()
+        self.window.project_store.save_project(ProjectRecord(name="Other", slug="other", active_preset="Second"))
+        self.window.refresh_project_list(select_slug="other")
+        self.assertEqual(self.window.current_preset_name(), "Second")
+        self.assertEqual(self.window.preset_editor.plot_smooth.value(), 1)
+
     def test_saving_linked_preset_changes_effective_settings_without_resaving_project(self) -> None:
         self.assign_preset("Shared", smooth=9, pdf_metadata_author="Shared author")
         self.window.adf_model.setText("Project model")
