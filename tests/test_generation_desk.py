@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from threading import Event
 from unittest import mock
@@ -121,6 +122,44 @@ class GenerationDeskTests(StudioDirtyStateBase):
         (key, command), = enqueue.call_args.args[0]
         assert key == "adf"
         assert command[command.index("--adf-model") + 1] == "Different model"
+
+    def test_unlabeled_beamwidth_planes_keep_new_and_existing_pdfs_current(self) -> None:
+        self.configure_sources()
+        window = self.window
+        root = window.project_results_dir()
+        stem = window.deduced_beam_output().stem
+        for key in DATASHEET_STAGES:
+            for path in window._stage_output_files(key):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+        planes = [root / f"{stem}-beamwidth-{plane}-plane.svg" for plane in ("e", "h")]
+        records = []
+        for plane in planes:
+            legend = plane.with_stem(f"{plane.stem}-legend")
+            plane.touch()
+            legend.touch()
+            records.append(build_asset_record(plane, legend_path=legend))
+        update_artifact_manifest(root, stem, beamwidth_planes=records)
+        pdf = window.deduced_datasheet_output()
+        pdf.touch()
+        for key in DATASHEET_STAGES:
+            window._stage_state(key).update(status="success", snapshot=window._current_stage_snapshot(key))
+        window.refresh_derived_paths()
+        assert window.datasheet_build_plan() == {}
+        assert not window._desk_pdf_stale
+        assert all(("Plot", plane, "Ready") in window._desk_output_signature for plane in planes)
+
+        snapshot = window._stage_state("datasheet")["snapshot"]
+        outputs = snapshot["plot_outputs"]
+        snapshot["plot_outputs"] = [asset for asset in outputs if Path(asset["path"]).name not in {p.name for p in planes}]
+        assert len(snapshot["plot_outputs"]) == len(outputs) - 2
+        assert window.datasheet_build_plan() == {}
+
+        newer = pdf.stat().st_mtime_ns + 2_000_000_000
+        os.utime(planes[0], ns=(newer, newer))
+        assert list(window.datasheet_build_plan()) == ["datasheet"]
+        planes[0].unlink()
+        assert list(window.datasheet_build_plan()) == ["plot", "datasheet"]
 
     def test_missing_manifest_plot_is_rebuilt_before_pdf_retry(self) -> None:
         self.configure_sources()

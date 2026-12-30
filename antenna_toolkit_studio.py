@@ -45,6 +45,7 @@ from pipeline.settings import (
 )
 from pipeline.stages import (
     RADIATION_PATTERN_FILES_DIR,
+    UNLABELED_PLANE_SUFFIXES,
     plot_manifest_matches_outputs,
     stage_generated_directories,
     stage_is_applicable,
@@ -3254,6 +3255,15 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         if not snapshot:
             return bool(self._cache_set(cache_key, True))
         current = self._current_stage_snapshot(stage_key)
+        if stage_key == "datasheet" and current["plot_outputs"] != snapshot.get("plot_outputs"):
+            # Older snapshots included unlabeled E/H legends but omitted their main plots.
+            pdf_time = self._path_fingerprint(self.deduced_datasheet_output()).get("mtime_ns", 0)
+            legacy_plots = [
+                asset for asset in current["plot_outputs"]
+                if not (asset["path"].endswith(UNLABELED_PLANE_SUFFIXES) and 0 < asset.get("mtime_ns", 0) <= pdf_time)
+            ]
+            if legacy_plots == snapshot.get("plot_outputs"):
+                current["plot_outputs"] = legacy_plots
         if stage_key == "datasheet" and "vswr_outputs" not in snapshot:
             pdf_time = self._path_fingerprint(self.deduced_datasheet_output()).get("mtime_ns", 0)
             vswr = current["vswr_outputs"]

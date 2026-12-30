@@ -8,6 +8,7 @@ from pipeline.versions import stage_versions
 
 RADIATION_PATTERN_FILES_DIR = "radiaiton pattern files"
 BEAM_EXPORT_FOLDERS = ("ant_files", "linkCalc", "netsim")
+UNLABELED_PLANE_SUFFIXES = ("-beamwidth-e-plane.svg", "-beamwidth-h-plane.svg")
 
 STAGE_SETTING_KEYS: dict[str, tuple[str, ...]] = {
     "beam": ("smooth", "theta"),
@@ -180,6 +181,11 @@ def stage_output_files(
             project_dir / f"{stem}-beam-efficiency-legend.svg",
             artifact_manifest_path(project_dir, stem),
         ]
+        # Without a polarization label, the main SVG ends at "-plane" but the legend still has a suffix.
+        for suffix in UNLABELED_PLANE_SUFFIXES:
+            plane = project_dir / f"{stem}{suffix}"
+            if plane.is_file():
+                files.append(plane)
         files.extend(path for path in project_dir.glob(f"{stem}-beamwidth-*-plane-*.svg") if path.is_file())
         for folder_name in ("polar_combined", "polar_single"):
             folder = project_dir / folder_name
