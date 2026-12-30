@@ -16,7 +16,10 @@ from beamwidth_xlsx import (
     first_crossing_theta,
     linear_cell_sizes,
     nearest_phi_index_circular,
+    signed_cut,
+    signed_width,
 )
+from farfield_alignment import AlignedFields, add_alignment_argument, prepare_alignment
 from far_field import read_ffs_blocks, read_ffs_broadband, sample_columns
 from pipeline.atomic import StageWorkspace
 from pipeline.progress import emit_progress
@@ -104,16 +107,18 @@ def compute_cut_beamwidth(thetas_deg: np.ndarray, gains_rel_db: np.ndarray, thre
 
 def compute_ffs_rows(
     ffs_path: Path, smooth: int, theta_window: float, *, cache_dir: Path | None = None,
+    alignment: AlignedFields | None = None,
 ) -> list[dict[str, object]]:
-    by_freq = read_ffs_blocks(ffs_path, cache_dir) if cache_dir is not None else read_ffs_broadband(ffs_path)
-    if not by_freq:
-        return []
+    if alignment is not None:
+        samples = alignment.items(ffs_path)
+    else:
+        by_freq = read_ffs_blocks(ffs_path, cache_dir) if cache_dir is not None else read_ffs_broadband(ffs_path)
+        samples = sorted(by_freq.items())
 
     rows_out: list[dict[str, object]] = []
     polarization = infer_polarization_label(ffs_path)
 
-    for freq_hz in sorted(by_freq.keys()):
-        raw_rows = by_freq[freq_hz]
+    for freq_hz, raw_rows in samples:
         if not len(raw_rows):
             continue
 
@@ -151,12 +156,15 @@ def compute_ffs_rows(
         beam_eff = p_main / prad if prad > 0 else float("nan")
         beam_eff_percent = beam_eff * 100.0 if math.isfinite(beam_eff) else float("nan")
 
-        ip_az = nearest_phi_index_circular(uphi, 0.0)
-        ip_el = nearest_phi_index_circular(uphi, 90.0)
-        az_bw_3 = compute_cut_beamwidth(utheta, grel_db[ip_az, :], 3.0)
-        az_bw_6 = compute_cut_beamwidth(utheta, grel_db[ip_az, :], 6.0)
-        el_bw_3 = compute_cut_beamwidth(utheta, grel_db[ip_el, :], 3.0)
-        el_bw_6 = compute_cut_beamwidth(utheta, grel_db[ip_el, :], 6.0)
+        def widths(plane):
+            if alignment is not None:
+                cut = signed_cut(uphi, utheta, grel_db, plane)
+                return signed_width(cut, 3), signed_width(cut, 6)
+            gain = grel_db[nearest_phi_index_circular(uphi, plane)]
+            return compute_cut_beamwidth(utheta, gain, 3), compute_cut_beamwidth(utheta, gain, 6)
+
+        az_bw_3, az_bw_6 = widths(0)
+        el_bw_3, el_bw_6 = widths(90)
 
         peak_index = np.unravel_index(int(np.nanargmax(gabs_dbi)), gabs_dbi.shape)
         peak_gain = float(gabs_dbi[peak_index])
@@ -197,6 +205,7 @@ def beam_workbook_is_fresh(
     *,
     smooth: int,
     theta_window: float,
+    align_boresight: list[float] | None = None,
 ) -> bool:
     if not beam_workbook.exists():
         return False
@@ -208,7 +217,7 @@ def beam_workbook_is_fresh(
     if int(manifest.get("beam_data_version", 0) or 0) != BEAM_DATA_VERSION:
         return False
     settings = manifest.get("settings")
-    if not isinstance(settings, dict):
+    if not isinstance(settings, dict) or settings.get("align_boresight") != align_boresight:
         return False
     if int(settings.get("smooth", -1)) != int(smooth):
         return False
@@ -582,6 +591,7 @@ def main() -> int:
     parser.add_argument("--ffs-fmax", type=float, default=None, help="Upper FFS frequency bound in GHz.")
     parser.add_argument("--touchstone-fmin", type=float, default=None, help="Lower Touchstone frequency bound in GHz.")
     parser.add_argument("--touchstone-fmax", type=float, default=None, help="Upper Touchstone frequency bound in GHz.")
+    add_alignment_argument(parser)
     args = parser.parse_args()
 
     if not args.ffs and args.touchstone is None:
@@ -610,12 +620,19 @@ def main() -> int:
             args.ffs,
             smooth=args.smooth,
             theta_window=args.theta_window,
+            align_boresight=args.align_boresight,
         )
     )
     progress_total = len(args.ffs) + (1 if args.touchstone else 0) + 1
     progress_step = 0
+    alignment = None
     if use_beam_workbook:
         print(f"Reusing FFS metrics from beam workbook: {args.beam_workbook.name}")
+    else:
+        try:
+            alignment = prepare_alignment(args.ffs, args.align_boresight, args.ffs_cache_dir)
+        except FFSParseError as exc:
+            parser.error(str(exc))
     errors: list[str] = []
     seen_ffs: set[Path] = set()
     for ffs_path in args.ffs:
@@ -631,7 +648,8 @@ def main() -> int:
             if use_beam_workbook:
                 all_rows = compute_ffs_rows_from_beam_workbook(args.beam_workbook, ffs_path)
             else:
-                all_rows = compute_ffs_rows(ffs_path, args.smooth, args.theta_window, cache_dir=args.ffs_cache_dir)
+                all_rows = compute_ffs_rows(ffs_path, args.smooth, args.theta_window, cache_dir=args.ffs_cache_dir,
+                                            alignment=alignment)
         except FFSParseError as exc:
             errors.append(str(exc))
             continue

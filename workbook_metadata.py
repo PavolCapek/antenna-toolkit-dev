@@ -49,11 +49,15 @@ def build_workbook_manifest(
     smooth: int,
     theta_window: float,
     sheet_maps: list[dict[str, str]],
+    align_boresight: list[float] | None = None,
 ) -> dict[str, Any]:
+    settings = {"smooth": int(smooth), "theta_window": float(theta_window)}
+    if align_boresight is not None:
+        settings["align_boresight"] = align_boresight
     return {
         "schema_version": WORKBOOK_MANIFEST_VERSION,
         "beam_data_version": BEAM_DATA_VERSION,
-        "settings": {"smooth": int(smooth), "theta_window": float(theta_window)},
+        "settings": settings,
         "sources": [
             {
                 "input_id": stable_input_id(source),

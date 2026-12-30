@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from far_field import read_ffs_blocks
+from farfield_alignment import add_alignment_argument, prepare_alignment
 from pipeline.atomic import StageWorkspace
 from pipeline.progress import emit_progress
 
@@ -212,11 +213,13 @@ def main() -> int:
     parser.add_argument("--adf-model", default="")
     parser.add_argument("--adf-fmin", type=float, default=0.0)
     parser.add_argument("--adf-fmax", type=float, default=0.0)
+    add_alignment_argument(parser)
     args = parser.parse_args()
     if args.output.suffix.lower() != ".adf":
         parser.error("output must use the .adf extension")
     try:
         labels = parse_port_labels(args.port_labels_json)
+        alignment = prepare_alignment(args.ffs, args.align_boresight, args.ffs_cache_dir)
         samples = []
         seen = set()
         total = len(args.ffs) + 1
@@ -227,8 +230,9 @@ def main() -> int:
             seen.add(resolved)
             label = adf_port_label(path, labels)
             emit_progress("adf", index, total, f"Processing {path.name}")
-            samples.extend(sample_from_rows(path, frequency, rows, label)
-                           for frequency, rows in sorted(read_ffs_blocks(path, args.ffs_cache_dir).items()))
+            blocks = (alignment.items(path) if alignment is not None
+                      else sorted(read_ffs_blocks(path, args.ffs_cache_dir).items()))
+            samples.extend(sample_from_rows(path, frequency, rows, label) for frequency, rows in blocks)
         document = build_adf_document(
             samples, model=args.adf_model.strip() or args.output.stem, manufacturer=args.adf_manufacturer.strip(),
             fmin_ghz=args.adf_fmin, fmax_ghz=args.adf_fmax,

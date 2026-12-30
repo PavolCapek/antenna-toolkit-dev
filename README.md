@@ -115,12 +115,23 @@ python antenna_toolkit_studio.py
 
 - Select an existing project from **Active project** or click **New Project** below it. Choose a shared preset or use the built-in defaults.
 - Open **Project Sources** to add CST far-field files, set their port labels, and select the Touchstone file. For optional technical data, Studio reads the first Excel worksheet or the **Datasheet** tab in Google Sheets by default. Use **Clear source** to generate with placeholders.
+- To correct pointing, check **Automatically align farfield to boresight** under **Project Sources**. This option is saved per project and defaults to off.
 - Open **Project Document** to enter the ADF model. Click frequencies to move them between **Unselected** and **Selected**. An empty selection omits radiation patterns from the PDF. **Project defaults** restores the template's automatic selection.
 - **Use preset** previews a preset and links it to the active project. **Save project** stores the link and project-specific settings in `Projects\<project>\project.json`.
 - Edit processing, Y-axis ranges, plot style, and PDF settings in **Presets**. Plot styles are on the **Cartesian plots** and **Polar plots** tabs. Set the shared grid color under **Cartesian plots**.
 - Plot smoothing defaults to off. Existing presets keep their saved values. For unsmoothed curves, set **Workbook plots** and **VSWR trace** to **1** under **Presets → Processing → Smoothing**. The separate **Beam workbook** setting controls beam efficiency calculations.
 - **Save preset** updates every project linked to that preset. For a variation, use **Preset actions → Duplicate preset**, edit and save the copy, then link it to the project.
 - Opening **Presets** selects the active project's assigned preset. If edits are pending when you start generation, choose **Save preset and continue**, **Use saved settings** to keep the draft, or **Cancel**. A draft for a different preset stays separate from the run.
+
+#### Boresight alignment
+
+Studio uses the sample common to all enabled ports nearest the midpoint of the shared plot window. Open bounds use the available common range. A tie uses the lower frequency. For example, a 4.9–7.2 GHz window with samples every 0.1 GHz uses 6.0 GHz.
+
+Studio reads the CST axes, finds each main beam from the −3 and −6 dB total-power boundaries in both planes, and rotates the mean port direction onto +Z. One rotation across the sweep preserves relative pointing differences and frequency-dependent squint. Aligned plots and beamwidths use both measured sides of each cut. The source files stay unchanged.
+
+The correction applies to Beam, Extract, plots, PDF, ANT, LinkCalc, workbook NetSim, ADF and Compliance. ADF and Compliance retain their own evaluation ranges. Check the console or the Compliance **Methodology** sheet for the reference and offsets. Missing common frequencies, invalid axes, incomplete grids or ambiguous beams stop generation. Standalone NetSim and Touchstone processing are independent.
+
+The Beam, Extract, ADF and Compliance CLIs accept the same optional argument `--align-boresight MIN_GHZ MAX_GHZ`. Use zero for an open bound.
 
 ### 2. Generate the PDF
 

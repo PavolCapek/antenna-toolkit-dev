@@ -102,6 +102,7 @@ class ProjectRecord:
     radiation_pattern_frequencies_ghz: list[float] | None = None
     run_state: dict[str, Any] = field(default_factory=dict)
     technical_data_sheet: str = ""
+    align_boresight: bool = False
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "ProjectRecord":
@@ -145,6 +146,7 @@ class ProjectRecord:
             radiation_pattern_frequencies_ghz=radiation_pattern_frequencies_ghz,
             run_state=run_state,
             technical_data_sheet=str(payload.get("technical_data_sheet") or "").strip(),
+            align_boresight=payload.get("align_boresight") is True,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -155,6 +157,7 @@ class ProjectRecord:
             "ffs_items": self.ffs_items,
             "touchstone_file": self.touchstone_file,
             "technical_data_file": self.technical_data_file,
+            "align_boresight": self.align_boresight,
             "settings": dict(self.settings),
             "presets": {str(key): dict(value) for key, value in self.presets.items()},
             "active_preset": self.active_preset,
@@ -312,6 +315,7 @@ class ProjectStore:
             touchstone_file=source.touchstone_file,
             technical_data_file=source.technical_data_file,
             technical_data_sheet=source.technical_data_sheet,
+            align_boresight=source.align_boresight,
             settings=dict(source.settings),
             presets={str(key): dict(value) for key, value in source.presets.items()},
             active_preset=source.active_preset,

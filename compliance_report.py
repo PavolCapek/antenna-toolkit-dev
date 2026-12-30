@@ -18,6 +18,7 @@ from compliance.standards import (
     FCC_EDITION,
     FCC_SOURCE_URL,
 )
+from farfield_alignment import add_alignment_argument, prepare_alignment
 from pipeline.atomic import StageWorkspace
 from pipeline.progress import emit_progress
 
@@ -242,6 +243,7 @@ def write_workbook(
     sector_center_ghz: float = 0.0,
     evidence_filename: str | None = None,
     generated_at_utc: str | None = None,
+    alignment_description: str = "",
 ) -> None:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -303,6 +305,8 @@ def write_workbook(
         ("Interpretation", "This is a simulation/data pre-compliance assessment. It is not an accredited measurement report or regulatory certification."),
         ("Coverage note", "ETSI range 8/9 class 4 is listed in the overview but no class 4 actual RPE corner-point figure is published in V2.2.1; it is not auto-assigned."),
     ]
+    if alignment_description:
+        methodology_rows.append(("Boresight alignment", alignment_description))
     row_numbers: dict[str, int] = {}
     for key, value in methodology_rows:
         methodology.append([key, value])
@@ -364,6 +368,7 @@ def main() -> int:
         metavar="MIN-MAX",
         help="Inclusive boresight-angle range omitted from ETSI/FCC pattern comparisons",
     )
+    add_alignment_argument(parser)
     args = parser.parse_args()
     if args.fmin > 0 and args.fmax > 0 and args.fmax <= args.fmin:
         parser.error("--fmax must be greater than --fmin")
@@ -378,8 +383,13 @@ def main() -> int:
 
     emit_progress("compliance", 1, 3, "Analyzing ETSI and FCC requirements")
     evidence_collector = EvidenceCollector()
+    try:
+        alignment = prepare_alignment(args.ffs, args.align_boresight, args.ffs_cache_dir)
+    except ValueError as exc:
+        parser.error(str(exc))
     results = analyze_files(
         args.ffs,
+        alignment=alignment,
         port_labels=_port_labels(args.port_labels_json),
         fmin_ghz=args.fmin,
         fmax_ghz=args.fmax,
@@ -404,6 +414,7 @@ def main() -> int:
             sector_width_deg=args.sector_width,
             sector_center_ghz=args.sector_center,
             evidence_filename=evidence_output.name,
+            alignment_description=alignment.description if alignment is not None else "",
             generated_at_utc=generated_at_utc,
         )
         emit_progress("compliance", 2, 3, f"Creating {evidence_output.name}")

@@ -13,6 +13,7 @@ from beamwidth_xlsx import (
     linear_cell_sizes,
 )
 from far_field import FFSParseError, read_ffs_blocks, read_ffs_broadband, sample_columns
+from farfield_alignment import AlignedFields
 from compliance.standards import (
     FCC_ANGLE_BINS,
     FCCProfile,
@@ -785,6 +786,7 @@ def analyze_files(
     sector_center_ghz: float = 0.0,
     pattern_observer: Callable[..., None] | None = None,
     cache_dir: Path | None = None,
+    alignment: AlignedFields | None = None,
 ) -> dict[str, list[dict[str, object]]]:
     if sector_width_deg > 0.0 and sector_center_ghz <= 0.0 and not (fmin_ghz > 0.0 and fmax_ghz > 0.0):
         raise ValueError(
@@ -798,8 +800,12 @@ def analyze_files(
     for path_value in paths:
         path = Path(path_value)
         label = labels.get(path.name.lower(), labels.get(str(path).lower(), ""))
-        blocks = read_ffs_blocks(path, cache_dir) if cache_dir is not None else read_ffs_broadband(path)
-        for frequency_hz, rows in sorted(blocks.items()):
+        if alignment is not None:
+            samples = alignment.items(path)
+        else:
+            blocks = read_ffs_blocks(path, cache_dir) if cache_dir is not None else read_ffs_broadband(path)
+            samples = sorted(blocks.items())
+        for frequency_hz, rows in samples:
             frequency_ghz = frequency_hz / 1e9
             if fmin_ghz > 0 and frequency_ghz < fmin_ghz:
                 continue

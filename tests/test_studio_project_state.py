@@ -10,6 +10,45 @@ pytestmark = [pytest.mark.qt_slow, pytest.mark.gui_workflow]
 
 
 class StudioProjectStateTests(StudioDirtyStateBase):
+    def test_alignment_is_project_specific_and_invalidates_farfield_stages(self):
+        from pipeline.commands import build_adf_command, build_beam_command, build_compliance_command
+
+        window = self.window
+        path = Path(self.temp_dir.name) / "H.ffs"
+        path.write_text("test")
+        window._add_ffs_files([str(path)])
+        self.assign_preset(shared_fmin=4.9, shared_fmax=7.2, compliance_fmin=5.1, compliance_fmax=5.9)
+        window.save_project_changes()
+        self.assertFalse(window.align_boresight.isChecked())
+        stages = ("beam", "extract", "plot", "datasheet", "adf", "compliance", "vswr")
+        before = {key: window._stage_settings_snapshot(key) for key in stages}
+        window.align_boresight.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(window.has_unsaved_project_changes())
+        for key in stages:
+            self.assertEqual(before[key] == window._stage_settings_snapshot(key), key == "vswr")
+        args = dict(python_executable="python", script_path="stage.py", ffs_paths=[path],
+                    context=window._build_run_context())
+        for cmd in (build_beam_command(**args), build_compliance_command(**args),
+                    build_adf_command(**args), window.build_extract_args()):
+            index = cmd.index("--align-boresight")
+            self.assertEqual(cmd[index + 1:index + 3], ["4.9", "7.2"])
+        window.save_project_changes()
+        self.assertTrue(window.project_store.load_project(self.project.slug).align_boresight)
+        duplicate = window.project_store.duplicate_project(self.project.slug, "Duplicate")
+        self.assertTrue(duplicate.align_boresight)
+        window._apply_project(self.project)
+        self.assertFalse(window.align_boresight.isChecked())
+        window._apply_project(duplicate)
+        self.assertTrue(window.align_boresight.isChecked())
+        for key in ("beam", "adf", "compliance"):
+            window._stage_state(key)["snapshot"] = window._current_stage_snapshot(key)
+        with mock.patch.object(window, "_stage_output_exists", return_value=True):
+            self.assertFalse(window._stage_is_stale("beam"))
+            self.assign_preset("New", shared_fmin=5.1, shared_fmax=7.2, compliance_fmin=5.1, compliance_fmax=5.9)
+            for key in ("beam", "adf", "compliance"):
+                self.assertTrue(window._stage_is_stale(key))
+
     def test_file_pickers_start_in_the_matching_input_directories(self) -> None:
         root = Path(self.temp_dir.name)
         with (

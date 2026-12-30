@@ -2023,6 +2023,13 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         touchstone_actions.addStretch(1)
         touchstone_card.body.addLayout(touchstone_actions)
         ffs_card.body.addWidget(self.ffs_actions, 0, Qt.AlignLeft)
+        self.align_boresight = QCheckBox("Automatically align farfield to boresight")
+        self.align_boresight.setToolTip(
+            "Center the mean −3 and −6 dB beam direction at the midpoint of the shared plot window. "
+            "One rotation applies to all ports and frequencies, including ADF and Compliance."
+        )
+        self.align_boresight.toggled.connect(self.on_project_configuration_changed)
+        ffs_card.body.addWidget(self.align_boresight)
 
         technical_data_card = Card(
             "Technical data (optional)",
@@ -2245,6 +2252,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.technical_data_mode.setCurrentIndex(0)
         self._technical_sheet_override = ""
         self.adf_model.clear()
+        self.align_boresight.setChecked(False)
         self.project_combo.blockSignals(True)
         self.project_combo.setCurrentIndex(-1)
         self.project_combo.blockSignals(False)
@@ -2425,6 +2433,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             ("technical_data_file", "Technical Data source"),
             ("technical_data_sheet", "Technical data sheet"),
             ("active_preset", "Assigned preset"),
+            ("align_boresight", "Automatic boresight alignment"),
             ("radiation_pattern_frequencies_ghz", "Radiation frequencies"),
         ):
             if before.get(key) != after.get(key):
@@ -3033,7 +3042,11 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         return payload
 
     def _stage_settings_snapshot(self, stage_key: str) -> dict[str, object]:
-        return stage_settings_snapshot(stage_key, self.current_preset_settings().to_dict())
+        settings = self.current_preset_settings()
+        snapshot = stage_settings_snapshot(stage_key, settings.to_dict())
+        if self.align_boresight.isChecked() and stage_key in {"beam", "adf", "compliance", "extract", "plot", "datasheet"}:
+            snapshot["align_boresight"] = [settings.shared_fmin, settings.shared_fmax]
+        return snapshot
 
     def _stage_tool_versions(self, stage_key: str) -> dict[str, int]:
         return stage_tool_versions(
@@ -3531,6 +3544,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
             settings={"adf_model": self.adf_model.text().strip()},
             active_preset=self.project_active_preset,
             radiation_pattern_frequencies_ghz=self._project_radiation_frequencies,
+            align_boresight=self.align_boresight.isChecked(),
             run_state=clean_run_state(dict(self.project_run_state)),
         )
 
@@ -3633,6 +3647,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         for widget in (
             self.ffs_list,
             self.ffs_port_label_field,
+            self.align_boresight,
             self.s2p_field,
             self.technical_data_field,
             self.add_ffs_button,
@@ -3852,6 +3867,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self._technical_sheet_override = project.technical_data_sheet
         self.project_active_preset = project.active_preset
         self.adf_model.setText(str(project.settings.get("adf_model") or ""))
+        self.align_boresight.setChecked(project.align_boresight)
         self.refresh_preset_list()
         if self.desk_pages.currentIndex() == DeskPage.PRESETS:
             self._select_assigned_preset()

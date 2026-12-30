@@ -8,6 +8,12 @@ from pipeline.settings import PresetSettings
 from pipeline.stages import adf_relative_path
 
 
+def append_boresight_options(args: list[str], context: RunContext | None) -> None:
+    if context is not None and context.align_boresight:
+        settings = context.settings
+        args.extend(["--align-boresight", str(settings.shared_fmin), str(settings.shared_fmax)])
+
+
 def build_beam_command(
     *,
     python_executable: str,
@@ -34,6 +40,7 @@ def build_beam_command(
         if settings is not None:
             _append_adf_options(args, settings)
         _append_if_text(args, "--port-labels-json", port_labels_json)
+    append_boresight_options(args, context)
     if context is not None and context.ffs_cache_dir is not None:
         args.extend(["--ffs-cache-dir", str(context.ffs_cache_dir)])
     return args
@@ -45,6 +52,7 @@ def build_adf_command(
     output = context.project_dir / adf_relative_path(context.beam_output.stem)
     args = [python_executable, "-u", script_path, str(output), *(str(path) for path in ffs_paths)]
     _append_adf_options(args, context.settings)
+    append_boresight_options(args, context)
     _append_if_text(args, "--port-labels-json", context.polar_port_labels_json)
     if context.ffs_cache_dir is not None:
         args.extend(["--ffs-cache-dir", str(context.ffs_cache_dir)])
@@ -75,6 +83,7 @@ def build_compliance_command(
         _append_if_text(args, "--omit-angle-range", settings.compliance_omit_angle_range)
         _append_if_nonzero(args, "--sector-width", settings.compliance_sector_width)
         _append_if_nonzero(args, "--sector-center", settings.compliance_sector_center)
+    append_boresight_options(args, context)
     if context is not None and context.ffs_cache_dir is not None:
         args.extend(["--ffs-cache-dir", str(context.ffs_cache_dir)])
     return args

@@ -37,13 +37,14 @@ def collect_preflight_issues(
     beam_stage_stale: bool = False,
     compliance_sector_width: float = 0.0,
     compliance_sector_center_available: bool = True,
+    align_boresight: bool = False,
 ) -> list[PreflightIssue]:
     if not has_active_project:
         return [PreflightIssue("missing_project", "Create or select a project first.")]
 
     requested = set(stage_keys)
     needs_ffs = bool(requested & {"beam", "adf", "compliance", "plot", "datasheet"})
-    needs_frequency = bool(requested & {"extract", "plot", "vswr", "datasheet"})
+    needs_frequency = bool(requested & {"extract", "plot", "vswr", "datasheet"}) or (align_boresight and needs_ffs)
     needs_touchstone = bool(requested & {"vswr", "datasheet"})
     needs_template = "datasheet" in requested
 

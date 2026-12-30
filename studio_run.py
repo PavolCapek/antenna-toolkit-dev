@@ -8,6 +8,7 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QMessageBox
 
 from pipeline.commands import (
+    append_boresight_options,
     append_shared_frequency_window,
     build_adf_command,
     build_beam_command,
@@ -270,6 +271,7 @@ class StudioRunMixin:
             datasheet_output=self.deduced_datasheet_output(),
             vswr_output=self.deduced_vswr_output(),
             settings=active_settings,
+            align_boresight=self.align_boresight.isChecked(),
             compliance_output=self.deduced_compliance_output(),
             polar_port_labels_json=self.polar_port_labels_json(),
             touchstone_path=str(touchstone_path if touchstone_path is not None else (self.selected_s2p() or "")),
@@ -393,6 +395,7 @@ class StudioRunMixin:
             template_exists=self._cached_path_exists(template_path),
             template_display=display_workspace_path(template_path),
             frequency_window_valid=settings.shared_frequency_window_valid,
+            align_boresight=self.align_boresight.isChecked(),
             compliance_frequency_window_valid=self._adf_frequency_window_valid(settings),
             beam_output_exists=self._cached_path_exists(self.deduced_beam_output()),
             beam_stage_stale="plot" in stage_keys and "beam" not in stage_keys and self._stage_is_stale("beam"),
@@ -849,6 +852,7 @@ class StudioRunMixin:
             args += ["--touchstone", s2p]
         if ffs:
             append_shared_frequency_window(args, settings, prefix="ffs-")
+            append_boresight_options(args, self._build_run_context(settings))
         if s2p:
             append_shared_frequency_window(args, settings, prefix="touchstone-")
         return args

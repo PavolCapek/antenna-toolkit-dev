@@ -49,6 +49,7 @@ from typing import Optional, Tuple
 import numpy as np
 from adf_export import ADFSample, adf_port_label, build_adf_document, parse_port_labels, sample_from_rows, write_adf_file
 from far_field import FFSParseError, read_ffs_blocks, read_ffs_broadband, sample_columns
+from farfield_alignment import AlignedFields, add_alignment_argument, prepare_alignment
 from netsim_export import (
     field_power_grid, frequency_mhz_value, interpolate_netsim_gain_grid,
     netsim_pattern, retained_netsim_id, write_netsim_file,
@@ -270,9 +271,26 @@ def build_mainlobe_mask(power_lin: np.ndarray, thetas_deg: np.ndarray,
 # Core computation for one file (returns table rows + patterns)
 # ---------------------------
 
+def signed_cut(phis, thetas, gain, plane):
+    """Keep the measured opposite half-plane, including asymmetric sidelobes."""
+    angles = np.r_[-thetas[:0:-1], thetas]
+    target_phi = np.where(angles < 0, plane + 180, plane)
+    levels = interpolate_netsim_gain_grid(phis, thetas, gain, (target_phi, abs(angles)))
+    return angles, levels
+
+
+def signed_width(cut, threshold):
+    angles, levels = cut
+    peak = int(np.argmax(levels))
+    right = first_crossing_theta(angles[peak:], levels[peak:], -threshold)
+    left = first_crossing_theta(-angles[peak::-1], levels[peak::-1], -threshold)
+    return left + right
+
+
 def compute_for_file(
     ffs_path: Path, smooth: int, theta_window: float, port_label: str = "", *,
     cache_dir: Path | None = None, include_adf: bool = True,
+    alignment: AlignedFields | None = None,
 ):
     """Return workbook patterns plus LinkCalc and NetSim outputs.
 
@@ -285,14 +303,17 @@ def compute_for_file(
     - netsim_patterns: frequency-MHz patterns with 361x181 interpolated gain matrices.
     - adf_samples: native azimuth co/cross cuts and header metrics per frequency.
     """
-    by_freq = read_ffs_blocks(ffs_path, cache_dir) if cache_dir is not None else read_ffs_broadband(ffs_path)
+    if alignment is not None:
+        samples = alignment.items(ffs_path)
+    else:
+        by_freq = read_ffs_blocks(ffs_path, cache_dir) if cache_dir is not None else read_ffs_broadband(ffs_path)
+        samples = sorted(by_freq.items())
     thresh = {3.0: ('theta_3dB_half_deg', 'beamwidth_3dB_2sided_deg'),
               6.0: ('theta_6dB_half_deg', 'beamwidth_6dB_2sided_deg'),
               10.0: ('theta_10dB_half_deg', 'beamwidth_10dB_2sided_deg'),
               12.0: ('theta_12dB_half_deg', 'beamwidth_12dB_2sided_deg')}
 
     rows_out: list[list[object]] = []
-    freq_list = sorted(by_freq.keys())
     freq_labels: list[str] = []
     linkcalc_rows: dict[float, list[LinkCalcRow]] = {}
     netsim_patterns: list[dict[str, object]] = []
@@ -303,8 +324,7 @@ def compute_for_file(
     pat0_cols = []
     pat90_cols = []
 
-    for freq_Hz in freq_list:
-        rows = by_freq[freq_Hz]
+    for freq_Hz, rows in samples:
         if not len(rows):
             raise FFSParseError(f"{ffs_path.name}: frequency {freq_Hz:g} Hz has no usable samples")
 
@@ -367,8 +387,12 @@ def compute_for_file(
             g_m = np.concatenate((g[::-1][:-1], g))
             return th_m, g_m
 
-        th0, g0 = build_mirrored(thetas_grid, Grel_dB[ip0, :])
-        th90, g90 = build_mirrored(thetas_grid, Grel_dB[ip90, :])
+        if alignment is not None:
+            th0, g0 = signed_cut(phis_grid, thetas_grid, Grel_dB, 0)
+            th90, g90 = signed_cut(phis_grid, thetas_grid, Grel_dB, 90)
+        else:
+            th0, g0 = build_mirrored(thetas_grid, Grel_dB[ip0, :])
+            th90, g90 = build_mirrored(thetas_grid, Grel_dB[ip90, :])
 
         # Interpolate onto the common theta_grid
         g0_i = np.interp(theta_grid, th0, g0)
@@ -377,19 +401,19 @@ def compute_for_file(
         pat90_cols.append(g90_i)
 
         # Build data table rows for φ cuts
-        for phi_deg, ip in [(float(phis_grid[ip0]), ip0), (float(phis_grid[ip90]), ip90)]:
+        for plane, ip, cut in [(0, ip0, (th0, g0)), (90, ip90, (th90, g90))]:
+            phi_deg = plane if alignment is not None else float(phis_grid[ip])
             it0 = int(np.argmin(np.abs(thetas_grid - 0.0)))
             th = thetas_grid[it0:]
             gcut_rel = Grel_dB[ip, it0:]
-
-            theta_vals = {}
-            for d in sorted(thresh.keys()):
-                theta_vals[d] = first_crossing_theta(th, gcut_rel, -d)
 
             g0_abs = float(Gabs_dBi[ip, it0]) if np.isfinite(Gabs_dBi[ip, it0]) else float('nan')
             gmax_abs = float(np.nanmax(Gabs_dBi[ip, :])) if np.isfinite(Gabs_dBi).any() else float('nan')
             g0_rel = float(Grel_dB[ip, it0]) if it0 < len(thetas_grid) else float('nan')
             gmax_rel = float(np.nanmax(Grel_dB[ip, :]))
+            if alignment is not None:
+                gmax_rel = float(np.max(cut[1]))
+                gmax_abs = global_max_gain_dBi + gmax_rel
 
             row = [
                 numeric_cell(freq_Hz, 9),
@@ -397,8 +421,9 @@ def compute_for_file(
                 numeric_cell(phi_deg, 3),
             ]
             for d in sorted(thresh.keys()):
-                t = theta_vals[d]
-                row += [numeric_cell(t, 6), numeric_cell(t * 2.0, 6)]
+                width = (signed_width(cut, d) if alignment is not None
+                         else 2 * first_crossing_theta(th, gcut_rel, -d))
+                row += [numeric_cell(width / 2, 6), numeric_cell(width, 6)]
             row += [
                 numeric_cell(g0_abs, 3),
                 numeric_cell(gmax_abs, 3),
@@ -623,6 +648,7 @@ def main() -> int:
                     help='Minimum frequency included in the ADF envelope, in GHz (0 = no lower bound).')
     ap.add_argument('--adf-fmax', type=float, default=0.0,
                     help='Maximum frequency included in the ADF envelope, in GHz (0 = no upper bound).')
+    add_alignment_argument(ap)
     args = ap.parse_args()
 
     try:
@@ -630,6 +656,10 @@ def main() -> int:
     except ValueError as exc:
         ap.error(f'Invalid --port-labels-json: {exc}')
 
+    try:
+        alignment = prepare_alignment(args.ffs, args.align_boresight, args.ffs_cache_dir)
+    except FFSParseError as exc:
+        ap.error(str(exc))
     input_maps = build_input_output_map(args.ffs)
     validation_errors: list[str] = []
     computed_results: list[tuple] = []
@@ -647,6 +677,7 @@ def main() -> int:
             computed_results.append(compute_for_file(
                 fpath, args.smooth, args.theta_window, label,
                 cache_dir=args.ffs_cache_dir, include_adf=not args.skip_adf,
+                alignment=alignment,
             ))
         except FFSParseError as exc:
             validation_errors.append(str(exc))
@@ -798,6 +829,7 @@ def main() -> int:
                 smooth=args.smooth,
                 theta_window=args.theta_window,
                 sheet_maps=input_maps,
+                align_boresight=args.align_boresight,
             ),
         )
 
