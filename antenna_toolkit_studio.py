@@ -1880,17 +1880,18 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         preset_label.setBuddy(self.preset_combo)
         preset_bar.addWidget(preset_label)
         preset_bar.addWidget(InfoButton(
-            "Shared preset", "Choose saved processing, chart, and PDF settings. Saving a preset updates every project that uses it.",
+            "Shared preset", "Save preset updates every linked project. Save as creates a new preset without changing any project links.",
         ))
         preset_bar.addWidget(self.preset_combo, 1)
         self.preset_save_button = QPushButton("Save preset")
         self.preset_save_button.setObjectName("primaryButton")
         self.preset_save_button.clicked.connect(self.save_preset)
-        preset_bar.addWidget(self.preset_save_button)
+        self.preset_save_as_button = QPushButton("Save as…")
+        self.preset_save_as_button.setToolTip("Save the current settings as a new preset and keep the original unchanged.")
+        self.preset_save_as_button.clicked.connect(self.save_preset_as)
         self.preset_apply_button = QPushButton("Use in project…")
         self.preset_apply_button.clicked.connect(self.preview_and_apply_preset)
         self.preset_apply_button.setToolTip("Preview and link the saved preset to the active project.")
-        preset_bar.addWidget(self.preset_apply_button)
         self.preset_state_label = QLabel()
         self.preset_state_label.setObjectName("helper")
         self.preset_state_label.setWordWrap(True)
@@ -1909,6 +1910,14 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         self.preset_more_button.setMenu(self.preset_more_menu)
         preset_bar.addWidget(self.preset_more_button)
         preset_layout.addLayout(preset_bar)
+        preset_actions = QHBoxLayout()
+        preset_actions.setContentsMargins(18, 0, 18, 0)
+        preset_actions.setSpacing(8)
+        preset_actions.addWidget(self.preset_save_button)
+        preset_actions.addWidget(self.preset_save_as_button)
+        preset_actions.addStretch(1)
+        preset_actions.addWidget(self.preset_apply_button)
+        preset_layout.addLayout(preset_actions)
         self.preset_state_label.setContentsMargins(18, 0, 18, 0)
         preset_layout.addWidget(self.preset_state_label)
         self.preset_editor = PresetEditor()
@@ -3745,6 +3754,7 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         has_project = bool(self.active_project_slug)
         has_preset = bool(self._preset_editor_name)
         self.preset_apply_button.setEnabled(has_project and has_preset)
+        self.preset_save_as_button.setEnabled(has_preset)
         self.preset_duplicate_action.setEnabled(has_preset)
         self.preset_rename_action.setEnabled(has_preset)
         self.preset_delete_action.setEnabled(has_preset)
@@ -4260,18 +4270,26 @@ class ModernMainWindow(GenerationDeskMixin, StudioRunMixin, QMainWindow):
         if self._preset_editor_name:
             self._create_preset(self._preset_editor_name)
 
-    def _create_preset(self, source: str) -> None:
+    def save_preset_as(self) -> None:
+        if self._preset_editor_name:
+            self._create_preset(self._preset_editor_name, save_as=True)
+
+    def _create_preset(self, source: str, *, save_as: bool = False) -> None:
         suggested = suggest_preset_name(self.preset_names(), f"{source} copy" if source else "Preset")
-        name, ok = QInputDialog.getText(self, "Duplicate Preset" if source else "Create Preset", "Preset name:", text=suggested)
+        title = "Duplicate Preset" if source else "Create Preset"
+        name, ok = QInputDialog.getText(self, "Save Preset As" if save_as else title, "Preset name:", text=suggested)
         name = name.strip()
         if not ok or not name:
             return
         if any(name.casefold() == existing.casefold() for existing in self.global_presets):
             QMessageBox.information(self, "Preset Exists", f"A preset named '{name}' already exists.")
             return
-        if not self._confirm_pending_preset_changes("creating a preset"):
-            return
-        values = self._reusable_preset_values(self.global_presets.get(source))
+        if save_as:
+            values = self.preset_editor.values()
+        else:
+            if not self._confirm_pending_preset_changes("creating a preset"):
+                return
+            values = self._reusable_preset_values(self.global_presets.get(source))
         if self._write_shared_preset(name, values):
             self.refresh_preset_list(select_name=name)
             self.status(f"Shared preset '{name}' created")

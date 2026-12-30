@@ -142,6 +142,10 @@ PRESET_KEYS = [
     "beamwidth_3db_color",
     "beamwidth_6db_color",
     "beamwidth_10db_color",
+    "gain_legend_labels",
+    "beamwidth_legend_labels",
+    "beam_eff_legend_labels",
+    "vswr_legend_labels",
     "datasheet_template",
     "pdf_metadata_author",
     "rings",
@@ -362,7 +366,7 @@ class PresetFileStore:
     def save_preset(self, name: str, values: dict[str, object]) -> None:
         clean = normalize_preset_payload({name: values})
         if name not in clean:
-            return
+            raise OSError(f"Cannot save a preset named '{name}'. Choose another name.")
         path = self._path_for_name(name)
         payload = {"name": name, "values": clean[name]}
         self.directory.mkdir(parents=True, exist_ok=True)

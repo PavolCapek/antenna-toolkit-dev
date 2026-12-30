@@ -217,6 +217,50 @@ class StudioPresetsDocumentTests(StudioDirtyStateBase):
         self.assertEqual(self.window.preset_store.load_presets()["Preset A"]["smooth"], 18)
         self.assertFalse(self.window.preset_save_button.isEnabled())
 
+    def test_save_as_saves_draft_without_changing_original_or_project(self) -> None:
+        self.assertFalse(self.window.preset_save_as_button.isEnabled())
+        self.assign_preset("Base", smooth=13)
+        self.window.save_project_changes()
+        editor = self.window.preset_editor
+        editor.beam_smooth.setValue(17)
+        editor.pdf_metadata_author.setText("Variant author")
+        editor.gain_legend_labels.setText("Horizontal, Vertical")
+        draft = editor.values()
+        with (
+            mock.patch.object(studio_module.QInputDialog, "getText", return_value=(" Variant ", True)),
+            mock.patch.object(QMessageBox, "question") as prompt,
+        ):
+            self.window.preset_save_as_button.click()
+        prompt.assert_not_called()
+        saved = self.window.preset_store.load_presets()
+        self.assertEqual(saved["Base"], {"smooth": 13})
+        self.assertEqual(saved["Variant"], draft)
+        self.assertEqual(self.window.current_preset_name(), "Variant")
+        self.assertEqual(editor.values(), draft)
+        self.assertFalse(self.window.preset_save_button.isEnabled())
+        self.assertEqual(self.window.project_active_preset, "Base")
+        self.assertEqual(self.window.current_preset_settings().smooth, 13)
+        self.assertFalse(self.window.has_unsaved_project_changes())
+
+    def test_save_as_preserves_draft_on_cancel_name_conflict_or_write_failure(self) -> None:
+        self._select_preset("Base", {"smooth": 13})
+        self.window.preset_editor.beam_smooth.setValue(17)
+        # The storage format treats "presets" as the collection key.
+        responses = [("Variant", False), ("  ", True), ("base", True), ("presets", True)]
+        with (
+            mock.patch.object(studio_module.QInputDialog, "getText", side_effect=responses),
+            mock.patch.object(QMessageBox, "information") as conflict,
+            mock.patch.object(QMessageBox, "warning") as failure,
+        ):
+            for _ in responses:
+                self.window.preset_save_as_button.click()
+                self.assertEqual(self.window.current_preset_name(), "Base")
+                self.assertEqual(self.window.preset_editor.beam_smooth.value(), 17)
+                self.assertTrue(self.window.preset_save_button.isEnabled())
+        conflict.assert_called_once()
+        failure.assert_called_once()
+        self.assertEqual(self.window.preset_store.load_presets(), {"Base": {"smooth": 13}})
+
     def test_duplicate_preset_is_independent_and_can_be_linked(self) -> None:
         self.assign_preset("Base", smooth=13)
         self.window.save_project_changes()

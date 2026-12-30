@@ -120,7 +120,7 @@ python antenna_toolkit_studio.py
 - **Use preset** previews a preset and links it to the active project. **Save project** stores the link and project-specific settings in `Projects\<project>\project.json`.
 - Edit processing, Y-axis ranges, plot style, and PDF settings in **Presets**. Plot styles are on the **Cartesian plots** and **Polar plots** tabs. Set the shared grid color under **Cartesian plots**.
 - Plot smoothing defaults to off. Existing presets keep their saved values. For unsmoothed curves, set **Workbook plots** and **VSWR trace** to **1** under **Presets → Processing → Smoothing**. The separate **Beam workbook** setting controls beam efficiency calculations.
-- **Save preset** updates every project linked to that preset. For a variation, use **Preset actions → Duplicate preset**, edit and save the copy, then link it to the project.
+- **Save preset** updates every project linked to that preset. To keep the original, edit its settings and click **Save as…**. Enter a new name. Studio selects the new preset and leaves all project links unchanged. To switch the active project to the copy, click **Use in project…**, confirm the preview, then click **Save project**.
 - Opening **Presets** selects the active project's assigned preset. If edits are pending when you start generation, choose **Save preset and continue**, **Use saved settings** to keep the draft, or **Cancel**. A draft for a different preset stays separate from the run.
 
 #### Boresight alignment
